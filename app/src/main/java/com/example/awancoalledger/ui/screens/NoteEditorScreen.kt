@@ -105,20 +105,20 @@ fun NoteEditorScreen(
             }
 
     // ── Core state ────────────────────────────────────────────────────────────
-    var title by remember { mutableStateOf(existingNote?.title ?: "") }
-    var content by remember { mutableStateOf(TextFieldValue(existingNote?.content ?: "")) }
-    var isPinned by remember { mutableStateOf(existingNote?.isPinned ?: false) }
-    var selectedFolderId by remember { mutableStateOf(existingNote?.folderId ?: initialFolderId) }
+    var title by remember(existingNote?.id) { mutableStateOf(existingNote?.title ?: "") }
+    var content by remember(existingNote?.id) { mutableStateOf(TextFieldValue(existingNote?.content ?: "")) }
+    var isPinned by remember(existingNote?.id) { mutableStateOf(existingNote?.isPinned ?: false) }
+    var selectedFolderId by remember(existingNote?.id) { mutableStateOf(existingNote?.folderId ?: initialFolderId) }
     var bgColor by
-            remember(themeBackground) {
+            remember(existingNote?.id, themeBackground) {
                 mutableStateOf(existingNote?.color?.let { Color(it) } ?: themeBackground)
             }
     var fontColor by
-            remember(themeOnSurface) {
+            remember(existingNote?.id, themeOnSurface) {
                 mutableStateOf(existingNote?.textColor?.let { Color(it) } ?: themeOnSurface)
             }
-    var fontSize by remember { mutableFloatStateOf(existingNote?.fontSize ?: 17f) }
-    var bgImageId by remember { mutableIntStateOf(existingNote?.bgImageId ?: 0) }
+    var fontSize by remember(existingNote?.id) { mutableFloatStateOf(existingNote?.fontSize ?: 17f) }
+    var bgImageId by remember(existingNote?.id) { mutableIntStateOf(existingNote?.bgImageId ?: 0) }
 
     // ── Undo / Redo ───────────────────────────────────────────────────────────
     val undoStack = remember { ArrayDeque<TextFieldValue>() }
@@ -251,19 +251,30 @@ fun NoteEditorScreen(
     LaunchedEffect(title, content.text, isPinned, bgColor, fontColor, fontSize, bgImageId, selectedFolderId) {
         delay(AUTO_SAVE_DEBOUNCE_MS)
         if (existingNote != null && (title.isNotEmpty() || content.text.isNotEmpty())) {
-            viewModel.updateNote(
-                    existingNote.copy(
-                            title = title,
-                            content = content.text,
-                            isPinned = isPinned,
-                            folderId = selectedFolderId,
-                            color = bgColor.toArgb(),
-                            textColor = fontColor.toArgb(),
-                            fontSize = fontSize,
-                            bgImageId = bgImageId,
-                            date = System.currentTimeMillis()
-                    )
-            )
+            val hasChanged = title != existingNote.title || 
+                             content.text != existingNote.content ||
+                             isPinned != existingNote.isPinned ||
+                             selectedFolderId != existingNote.folderId ||
+                             bgColor.toArgb() != (existingNote.color ?: themeBackground.toArgb()) ||
+                             fontColor.toArgb() != (existingNote.textColor ?: themeOnSurface.toArgb()) ||
+                             fontSize != (existingNote.fontSize ?: 17f) ||
+                             bgImageId != (existingNote.bgImageId ?: 0)
+
+            if (hasChanged) {
+                viewModel.updateNote(
+                        existingNote.copy(
+                                title = title,
+                                content = content.text,
+                                isPinned = isPinned,
+                                folderId = selectedFolderId,
+                                color = bgColor.toArgb(),
+                                textColor = fontColor.toArgb(),
+                                fontSize = fontSize,
+                                bgImageId = bgImageId,
+                                date = System.currentTimeMillis()
+                        )
+                )
+            }
         }
     }
 
