@@ -38,6 +38,7 @@ import com.example.awancoalledger.data.MaintenanceEntry
 import com.example.awancoalledger.data.Vehicle
 import com.example.awancoalledger.ui.components.*
 import com.example.awancoalledger.ui.theme.*
+import com.example.awancoalledger.viewmodel.features.TimeFilter
 import com.example.awancoalledger.viewmodel.features.VehicleViewModel
 import java.text.SimpleDateFormat
 import java.util.*
@@ -52,14 +53,16 @@ fun VehicleTrackerScreen(viewModel: VehicleViewModel, onNavigateBack: () -> Unit
     
     val fuelEntries by viewModel.allFuelEntries.collectAsState()
     val maintenanceEntries by viewModel.allMaintenanceEntries.collectAsState()
-    val avgKmPerLiter by viewModel.avgKmPerLiter.collectAsState()
+    val fuelCost by viewModel.filteredFuelCost.collectAsState()
+    val maintenanceCost by viewModel.filteredMaintenanceCost.collectAsState()
+    val avgKmPerLiter by viewModel.filteredAvgKmPerLiter.collectAsState()
+    val recentAvgKmPerLiter by viewModel.recentAvgKmPerLiter.collectAsState()
+    val selectedTimeFilter by viewModel.selectedTimeFilter.collectAsState()
     val nextOilChange by viewModel.nextOilChangeMileage.collectAsState()
     val kmsRemaining by viewModel.kmsRemainingForOilChange.collectAsState()
     val currentMileage by viewModel.currentVehicleMileage.collectAsState()
     val alertMessage by viewModel.vehicleAlert.collectAsState()
     
-    val monthlyFuelCost by viewModel.monthlyFuelCost.collectAsState()
-    val monthlyMaintenanceCost by viewModel.monthlyMaintenanceCost.collectAsState()
     val efficiencyTrend by viewModel.fuelEfficiencyTrend.collectAsState()
     
     var showLogModal by remember { mutableStateOf(false) }
@@ -180,6 +183,11 @@ fun VehicleTrackerScreen(viewModel: VehicleViewModel, onNavigateBack: () -> Unit
 
                             Spacer(modifier = Modifier.height(24.dp))
                             
+                            // --- Time Filter Segmented Control ---
+                            VehicleTimeFilterSegmentedControl(selectedTimeFilter) { viewModel.setTimeFilter(it) }
+                            
+                            Spacer(modifier = Modifier.height(16.dp))
+                            
                             Text("KEY METRICS", fontSize = 12.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp))
                             Spacer(Modifier.height(12.dp))
 
@@ -187,15 +195,15 @@ fun VehicleTrackerScreen(viewModel: VehicleViewModel, onNavigateBack: () -> Unit
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 TrackerStatItem(
                                     modifier = Modifier.weight(1f),
-                                    label = "Monthly Fuel",
-                                    value = String.format("Rs. %,.0f", monthlyFuelCost),
+                                    label = "Fuel Cost",
+                                    value = String.format("Rs. %,.0f", fuelCost),
                                     icon = Icons.Outlined.CurrencyExchange,
                                     color = SuccessGreen
                                 )
                                 TrackerStatItem(
                                     modifier = Modifier.weight(1f),
                                     label = "Service Cost",
-                                    value = String.format("Rs. %,.0f", monthlyMaintenanceCost),
+                                    value = String.format("Rs. %,.0f", maintenanceCost),
                                     icon = Icons.Outlined.Handyman,
                                     color = iOSOrange
                                 )
@@ -209,7 +217,9 @@ fun VehicleTrackerScreen(viewModel: VehicleViewModel, onNavigateBack: () -> Unit
                                     label = "Fuel Economy",
                                     value = String.format("%.1f km/L", avgKmPerLiter),
                                     icon = Icons.Outlined.AutoGraph,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = MaterialTheme.colorScheme.primary,
+                                    subtitle = if (recentAvgKmPerLiter > 0) String.format("Recent: %.1f km/L", recentAvgKmPerLiter) else null,
+                                    subtitleColor = if (recentAvgKmPerLiter > avgKmPerLiter) SuccessGreen else if (recentAvgKmPerLiter < avgKmPerLiter) ErrorRed else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 TrackerStatItem(
                                     modifier = Modifier.weight(1f),
@@ -293,7 +303,10 @@ fun VehicleTrackerScreen(viewModel: VehicleViewModel, onNavigateBack: () -> Unit
                                     backgroundColor = MaterialTheme.colorScheme.surface,
                                     modifier = Modifier.padding(horizontal = 16.dp)
                                 ) {
-                                    VehicleLogItem(entry, type)
+                                    VehicleLogItem(entry, type) {
+                                        logToEdit = entry
+                                        showLogModal = true
+                                    }
                                 }
                                 Spacer(Modifier.height(8.dp))
                             }
@@ -599,7 +612,7 @@ fun PremiumMaintenanceCard(nextMileage: Double, kmsLeft: Double) {
 }
 
 @Composable
-fun TrackerStatItem(modifier: Modifier, label: String, value: String, icon: ImageVector, color: Color) {
+fun TrackerStatItem(modifier: Modifier, label: String, value: String, icon: ImageVector, color: Color, subtitle: String? = null, subtitleColor: Color? = null) {
     Surface(
         modifier = modifier,
         color = MaterialTheme.colorScheme.surface,
@@ -618,6 +631,10 @@ fun TrackerStatItem(modifier: Modifier, label: String, value: String, icon: Imag
             Spacer(modifier = Modifier.height(12.dp))
             Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Black)
             Text(value, fontSize = 18.sp, fontWeight = FontWeight.Black)
+            if (subtitle != null && subtitleColor != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(subtitle, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = subtitleColor)
+            }
         }
     }
 }
@@ -654,12 +671,50 @@ fun VehicleSegmentedControl(selectedIndex: Int, options: List<String> = listOf("
 }
 
 @Composable
-fun VehicleLogItem(entry: Any, type: String) {
+fun VehicleTimeFilterSegmentedControl(selectedFilter: TimeFilter, onSelect: (TimeFilter) -> Unit) {
+    val options = listOf(
+        TimeFilter.ONE_MONTH to "1M",
+        TimeFilter.THREE_MONTHS to "3M",
+        TimeFilter.SIX_MONTHS to "6M",
+        TimeFilter.ONE_YEAR to "1Y",
+        TimeFilter.ALL_TIME to "ALL"
+    )
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(modifier = Modifier.padding(4.dp)) {
+            options.forEach { (filter, title) ->
+                val selected = filter == selectedFilter
+                Surface(
+                    onClick = { onSelect(filter) },
+                    modifier = Modifier.weight(1f),
+                    color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                    shape = RoundedCornerShape(12.dp),
+                    shadowElevation = if (selected) 4.dp else 0.dp
+                ) {
+                    Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = title,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.Black else FontWeight.Bold,
+                            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun VehicleLogItem(entry: Any, type: String, onClick: () -> Unit) {
     val date = if (entry is FuelEntry) entry.date else (entry as MaintenanceEntry).date
     val dateStr = SimpleDateFormat("dd MMM, EEE", Locale.getDefault()).format(Date(date))
     
     Row(
-        modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(16.dp),
+        modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).clickable(onClick = onClick).padding(16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(

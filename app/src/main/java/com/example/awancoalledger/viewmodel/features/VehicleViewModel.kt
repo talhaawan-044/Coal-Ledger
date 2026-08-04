@@ -10,6 +10,8 @@ import kotlinx.coroutines.launch
 import java.util.Calendar
 import kotlin.math.absoluteValue
 
+enum class TimeFilter { ONE_MONTH, THREE_MONTHS, SIX_MONTHS, ONE_YEAR, ALL_TIME }
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class VehicleViewModel(
     private val repository: LedgerRepository,
@@ -23,7 +25,25 @@ class VehicleViewModel(
     private val _selectedVehicleId = MutableStateFlow<Int?>(null)
     val selectedVehicleId: StateFlow<Int?> = _selectedVehicleId.asStateFlow()
 
+    private val _selectedTimeFilter = MutableStateFlow(TimeFilter.ONE_MONTH)
+    val selectedTimeFilter: StateFlow<TimeFilter> = _selectedTimeFilter.asStateFlow()
+
     fun selectVehicle(id: Int?) { _selectedVehicleId.value = id }
+    
+    fun setTimeFilter(filter: TimeFilter) { _selectedTimeFilter.value = filter }
+
+    private fun getStartTimeForFilter(filter: TimeFilter): Long {
+        if (filter == TimeFilter.ALL_TIME) return 0L
+        val cal = Calendar.getInstance()
+        when (filter) {
+            TimeFilter.ONE_MONTH -> cal.add(Calendar.MONTH, -1)
+            TimeFilter.THREE_MONTHS -> cal.add(Calendar.MONTH, -3)
+            TimeFilter.SIX_MONTHS -> cal.add(Calendar.MONTH, -6)
+            TimeFilter.ONE_YEAR -> cal.add(Calendar.YEAR, -1)
+            else -> {}
+        }
+        return cal.timeInMillis
+    }
 
     val selectedVehicle: StateFlow<Vehicle?> = _selectedVehicleId.flatMapLatest { id ->
         if (id == null) kotlinx.coroutines.flow.flowOf(null) else allVehicles.map { list -> list.find { it.id == id } }
@@ -53,50 +73,40 @@ class VehicleViewModel(
         if (mileage > 0) mileage + interval else 0.0
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
 
-    val currentVehicleMileage = kotlinx.coroutines.flow.combine(latestFuelEntry, allMaintenanceEntries, selectedVehicle) { fuel, maint, vehicle ->
-        val maxFuel = fuel?.mileage ?: 0.0
-        val maxMaint = maint.maxOfOrNull { it.mileage } ?: 0.0
-        val maxVehicle = vehicle?.currentMileage ?: 0.0
-        maxOf(maxFuel, maxMaint, maxVehicle)
+    val currentVehicleMileage = selectedVehicle.map { vehicle ->
+        vehicle?.currentMileage ?: 0.0
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
 
     val kmsRemainingForOilChange = kotlinx.coroutines.flow.combine(nextOilChangeMileage, currentVehicleMileage) { next, current ->
         if (next > 0) next - current else 0.0
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
 
-    val fuelEfficiencyTrend: StateFlow<List<Float>> = allFuelEntries.map { entries ->
-        if (entries.size < 2) return@map emptyList<Float>()
-        val recent = entries.take(5)
+    val fuelEfficiencyTrend: StateFlow<List<Float>> = kotlinx.coroutines.flow.combine(allFuelEntries, _selectedTimeFilter) { entries, filter ->
+        val startTime = getStartTimeForFilter(filter)
+        val filtered = entries.filter { it.date >= startTime }
+        if (filtered.size < 2) return@combine emptyList<Float>()
+        
+        val sorted = filtered.sortedBy { it.mileage }
         val floats = mutableListOf<Float>()
-        for (i in 0 until recent.size - 1) {
-            val current = recent[i]
-            val previous = recent[i+1]
+        for (i in 0 until sorted.size - 1) {
+            val previous = sorted[i]
+            val current = sorted[i+1]
             val totalKm = (current.mileage - previous.mileage).absoluteValue
             val totalLiters = current.liters
             val eff = if (totalLiters > 0) totalKm / totalLiters else 0.0
             floats.add(eff.toFloat())
         }
-        floats.reversed()
+        floats
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val monthlyFuelCost: StateFlow<Double> = allFuelEntries.map { entries ->
-        val cal = Calendar.getInstance()
-        val currentMonth = cal.get(Calendar.MONTH)
-        val currentYear = cal.get(Calendar.YEAR)
-        entries.filter {
-            cal.timeInMillis = it.date
-            cal.get(Calendar.MONTH) == currentMonth && cal.get(Calendar.YEAR) == currentYear
-        }.sumOf { it.amount }
+    val filteredFuelCost: StateFlow<Double> = kotlinx.coroutines.flow.combine(allFuelEntries, _selectedTimeFilter) { entries, filter ->
+        val startTime = getStartTimeForFilter(filter)
+        entries.filter { it.date >= startTime }.sumOf { it.amount }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
 
-    val monthlyMaintenanceCost: StateFlow<Double> = allMaintenanceEntries.map { entries ->
-        val cal = Calendar.getInstance()
-        val currentMonth = cal.get(Calendar.MONTH)
-        val currentYear = cal.get(Calendar.YEAR)
-        entries.filter {
-            cal.timeInMillis = it.date
-            cal.get(Calendar.MONTH) == currentMonth && cal.get(Calendar.YEAR) == currentYear
-        }.sumOf { it.cost }
+    val filteredMaintenanceCost: StateFlow<Double> = kotlinx.coroutines.flow.combine(allMaintenanceEntries, _selectedTimeFilter) { entries, filter ->
+        val startTime = getStartTimeForFilter(filter)
+        entries.filter { it.date >= startTime }.sumOf { it.cost }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
     
     private val _vehicleAlert = MutableStateFlow<String?>(null)
@@ -251,8 +261,22 @@ class VehicleViewModel(
             }
         }
     }
-    val avgKmPerLiter = allVehicles.map { vehicles ->
-        // placeholder or actual logic for avg km
-        0.0 
+    val filteredAvgKmPerLiter = kotlinx.coroutines.flow.combine(allFuelEntries, _selectedTimeFilter) { entries, filter ->
+        val startTime = getStartTimeForFilter(filter)
+        val filtered = entries.filter { it.date >= startTime }
+        if (filtered.size < 2) return@combine 0.0
+        val sorted = filtered.sortedBy { it.mileage }
+        val totalDistance = sorted.last().mileage - sorted.first().mileage
+        val totalLiters = sorted.drop(1).sumOf { it.liters }
+        if (totalLiters > 0) totalDistance / totalLiters else 0.0
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
+    
+    val recentAvgKmPerLiter = allFuelEntries.map { entries ->
+        if (entries.size < 2) return@map 0.0
+        val recent = entries.sortedByDescending { it.mileage }.take(4).sortedBy { it.mileage }
+        if (recent.size < 2) return@map 0.0
+        val totalDistance = recent.last().mileage - recent.first().mileage
+        val totalLiters = recent.drop(1).sumOf { it.liters }
+        if (totalLiters > 0) totalDistance / totalLiters else 0.0
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
 }

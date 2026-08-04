@@ -104,7 +104,7 @@ fun PartiesScreen(viewModel: PartiesViewModel, onNavigateToLedger: (Int) -> Unit
         if (isGridView && filteredAndSortedParties.isNotEmpty()) {
             androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
                     columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
-                    contentPadding = PaddingValues(bottom = 16.dp),
+                    contentPadding = PaddingValues(bottom = 100.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
@@ -137,7 +137,8 @@ fun PartiesScreen(viewModel: PartiesViewModel, onNavigateToLedger: (Int) -> Unit
             }
         } else {
             LazyColumn(
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 100.dp)
             ) {
                 item {
                     PartiesHeader(
