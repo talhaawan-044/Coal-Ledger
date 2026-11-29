@@ -323,47 +323,29 @@ fun AddStockEntryDialog(
     
     val isFormValid = weight.toDoubleOrNull() != null && warehouse.isNotEmpty()
 
-    AlertDialog(
+    IOSAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier.clip(RoundedCornerShape(28.dp)),
-        title = { 
-            Text(
-                if (isEdit) "Edit Entry" else "Add to $mineName", 
-                color = MaterialTheme.colorScheme.onSurface, 
-                fontSize = 20.sp, 
-                fontWeight = FontWeight.Bold 
-            ) 
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text(
-                    if (isEdit) "Update the stock entry details." else "Record a new arrival of coal for this specific mine.", 
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, 
-                    fontSize = 14.sp
-                )
+        title = if (isEdit) "Edit Entry" else "Add to $mineName",
+        message = if (isEdit) "Update the stock entry details." else "Record a new arrival of coal for this specific mine.",
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 PremiumInput(label = "Weight (Tons)", value = weight, onValueChange = { weight = it }, keyboardType = androidx.compose.ui.text.input.KeyboardType.Number)
                 PremiumInput(label = "Warehouse Location", value = warehouse, onValueChange = { warehouse = it })
             }
-
         },
-        confirmButton = {
-            Button(
+        buttons = {
+            IOSDialogButton(
+                text = "Cancel",
+                onClick = onDismiss,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            IOSDialogButton(
+                text = if (isEdit) "Save Changes" else "Record Entry",
                 onClick = { if (isFormValid) onConfirm(weight.toDouble(), warehouse) },
-                enabled = isFormValid,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    disabledContainerColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
-                ),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text(if (isEdit) "Save Changes" else "Record Entry", fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { 
-                Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant) 
-            }
+                color = if (isFormValid) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                fontWeight = FontWeight.Bold,
+                isLast = true
+            )
         }
     )
 }

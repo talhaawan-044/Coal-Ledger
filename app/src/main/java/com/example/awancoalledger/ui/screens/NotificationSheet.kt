@@ -18,6 +18,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.awancoalledger.data.AppNotification
 import com.example.awancoalledger.data.NotificationType
+import com.example.awancoalledger.ui.components.IOSAlertDialog
+import com.example.awancoalledger.ui.components.IOSDialogButton
 import com.example.awancoalledger.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.*
@@ -99,25 +101,18 @@ fun NotificationSheet(
     }
 
     selectedNotification?.let { notification ->
-        AlertDialog(
+        IOSAlertDialog(
             onDismissRequest = { selectedNotification = null },
-            title = {
-                Text(text = notification.title, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-            },
-            text = {
-                Text(
-                    text = notification.details ?: "",
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            title = notification.title,
+            message = notification.details ?: "",
+            buttons = {
+                IOSDialogButton(
+                    text = "Close",
+                    onClick = { selectedNotification = null },
+                    fontWeight = FontWeight.SemiBold,
+                    isLast = true
                 )
-            },
-            confirmButton = {
-                TextButton(onClick = { selectedNotification = null }) {
-                    Text("Close", color = MaterialTheme.colorScheme.primary)
-                }
-            },
-            containerColor = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(16.dp)
+            }
         )
     }
 }

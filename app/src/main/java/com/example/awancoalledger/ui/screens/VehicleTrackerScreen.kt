@@ -641,33 +641,12 @@ fun TrackerStatItem(modifier: Modifier, label: String, value: String, icon: Imag
 
 @Composable
 fun VehicleSegmentedControl(selectedIndex: Int, options: List<String> = listOf("Fuel", "Oil Change", "Services"), onSelect: (Int) -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(modifier = Modifier.padding(4.dp)) {
-            options.forEachIndexed { index, title ->
-                val selected = index == selectedIndex
-                Surface(
-                    onClick = { onSelect(index) },
-                    modifier = Modifier.weight(1f),
-                    color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
-                    shape = RoundedCornerShape(12.dp),
-                    shadowElevation = if (selected) 4.dp else 0.dp
-                ) {
-                    Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = title,
-                            fontSize = 13.sp,
-                            fontWeight = if (selected) FontWeight.Black else FontWeight.Bold,
-                            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-    }
+    com.example.awancoalledger.ui.components.LiquidSegmentedControl(
+        options = options,
+        selectedIndex = selectedIndex,
+        onSelect = onSelect,
+        height = 46.dp
+    )
 }
 
 @Composable
@@ -679,33 +658,12 @@ fun VehicleTimeFilterSegmentedControl(selectedFilter: TimeFilter, onSelect: (Tim
         TimeFilter.ONE_YEAR to "1Y",
         TimeFilter.ALL_TIME to "ALL"
     )
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(modifier = Modifier.padding(4.dp)) {
-            options.forEach { (filter, title) ->
-                val selected = filter == selectedFilter
-                Surface(
-                    onClick = { onSelect(filter) },
-                    modifier = Modifier.weight(1f),
-                    color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
-                    shape = RoundedCornerShape(12.dp),
-                    shadowElevation = if (selected) 4.dp else 0.dp
-                ) {
-                    Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = title,
-                            fontSize = 13.sp,
-                            fontWeight = if (selected) FontWeight.Black else FontWeight.Bold,
-                            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-    }
+    com.example.awancoalledger.ui.components.LiquidSegmentedControl(
+        options = options.map { it.second },
+        selectedIndex = options.indexOfFirst { it.first == selectedFilter }.coerceAtLeast(0),
+        onSelect = { idx -> onSelect(options[idx].first) },
+        height = 42.dp
+    )
 }
 
 @Composable

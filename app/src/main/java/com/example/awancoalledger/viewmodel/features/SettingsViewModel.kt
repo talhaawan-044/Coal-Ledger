@@ -26,8 +26,12 @@ class SettingsViewModel(
     val accentColorHex = settingsRepository.getSettingsFlow()
         .map { settingsRepository.getAccentColorHex() }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), settingsRepository.getAccentColorHex())
 
-    val isFrostedGlassEnabled = settingsRepository.getSettingsFlow()
-        .map { settingsRepository.isFrostedGlassEnabled() }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), settingsRepository.isFrostedGlassEnabled())
+    val isLiquidGlassEnabled = settingsRepository.getSettingsFlow()
+        .map { settingsRepository.isLiquidGlassEnabled() }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), settingsRepository.isLiquidGlassEnabled())
+
+    val liquidGlassIntensity = settingsRepository.getSettingsFlow()
+        .map { settingsRepository.getLiquidGlassIntensity() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), settingsRepository.getLiquidGlassIntensity())
 
     private val _isLocked = MutableStateFlow(settingsRepository.isAppLockEnabled())
     val isLocked = _isLocked.asStateFlow()
@@ -73,7 +77,8 @@ class SettingsViewModel(
         .map { settingsRepository.getDockItems() }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), settingsRepository.getDockItems())
 
     fun toggleDarkMode(enabled: Boolean) { settingsRepository.setDarkMode(enabled); syncAfterWrite() }
-    fun toggleFrostedGlass(enabled: Boolean) { settingsRepository.setFrostedGlassEnabled(enabled); syncAfterWrite() }
+    fun toggleLiquidGlass(enabled: Boolean) { settingsRepository.setLiquidGlassEnabled(enabled); syncAfterWrite() }
+    fun setLiquidGlassIntensity(value: Int) = settingsRepository.setLiquidGlassIntensity(value)
     fun toggleAppLock(enabled: Boolean) { settingsRepository.setAppLockEnabled(enabled); if (!enabled) _isLocked.value = false; syncAfterWrite() }
     fun toggleBiometrics(enabled: Boolean) { settingsRepository.setBiometricsEnabled(enabled); syncAfterWrite() }
     fun toggleGridView(enabled: Boolean) { settingsRepository.setGridView(enabled) }

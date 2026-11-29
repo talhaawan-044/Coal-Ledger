@@ -34,8 +34,16 @@ class SettingsRepository(context: Context) {
     fun isDarkMode(): Boolean = prefs.getBoolean("dark_mode", false)
     fun setDarkMode(value: Boolean) = prefs.edit().putBoolean("dark_mode", value).apply()
 
-    fun isFrostedGlassEnabled(): Boolean = prefs.getBoolean("frosted_glass", true)
-    fun setFrostedGlassEnabled(value: Boolean) = prefs.edit().putBoolean("frosted_glass", value).apply()
+    // Keep the original preference key for existing installs and backups.
+    fun isLiquidGlassEnabled(): Boolean = prefs.getBoolean("frosted_glass", true)
+    fun setLiquidGlassEnabled(value: Boolean) = prefs.edit().putBoolean("frosted_glass", value).apply()
+
+    fun getLiquidGlassIntensity(): Int =
+        prefs.getInt("liquid_glass_intensity", DEFAULT_LIQUID_GLASS_INTENSITY).coerceIn(0, 100)
+
+    fun setLiquidGlassIntensity(value: Int) {
+        prefs.edit().putInt("liquid_glass_intensity", value.coerceIn(0, 100)).apply()
+    }
 
     fun getAppPin(): String = prefs.getString("app_pin", "1234") ?: "1234"
     fun setAppPin(value: String) = prefs.edit().putString("app_pin", value).apply()
@@ -106,5 +114,9 @@ class SettingsRepository(context: Context) {
 
     fun getOwnerNameFlow(): Flow<String> {
         return getSettingsFlow().map { getOwnerName() }
+    }
+
+    companion object {
+        const val DEFAULT_LIQUID_GLASS_INTENSITY = 65
     }
 }

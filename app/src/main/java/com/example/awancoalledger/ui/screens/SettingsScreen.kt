@@ -30,6 +30,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,6 +44,7 @@ import com.example.awancoalledger.viewmodel.features.SettingsViewModel
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
+import kotlin.math.roundToInt
 
 import androidx.activity.compose.BackHandler
 import com.example.awancoalledger.ui.components.IOSDialogButton
@@ -72,7 +76,8 @@ fun SettingsScreen(
     val appLock by viewModel.isAppLockEnabled.collectAsState(initial = false)
     val biometrics by viewModel.isBiometricsEnabled.collectAsState(initial = false)
     val darkMode by viewModel.isDarkMode.collectAsState(initial = false)
-    val frostedGlass by viewModel.isFrostedGlassEnabled.collectAsState(initial = true)
+    val liquidGlass by viewModel.isLiquidGlassEnabled.collectAsState()
+    val glassIntensity by viewModel.liquidGlassIntensity.collectAsState()
     val logoUri by viewModel.companyLogoUri.collectAsState(initial = null)
     val signatureUri by viewModel.signatureUri.collectAsState(initial = null)
     val oilInterval by viewModel.oilChangeInterval.collectAsState()
@@ -572,12 +577,15 @@ fun SettingsScreen(
                 }
                 SettingsToggleRow(
                         androidx.compose.material.icons.Icons.Outlined.BlurOn,
-                        "Frosted Glass Dock",
-                        frostedGlass,
+                        "Liquid Glass Dock",
+                        liquidGlass,
                         color = MaterialTheme.colorScheme.primary
                 ) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    viewModel.toggleFrostedGlass(it)
+                    viewModel.toggleLiquidGlass(it)
+                }
+                if (liquidGlass) {
+                    DockGlassIntensityRow(glassIntensity, viewModel::setLiquidGlassIntensity)
                 }
                 SettingsRow(
                         Icons.Outlined.SettingsSuggest,
@@ -939,14 +947,9 @@ fun SettingsToggleRow(
                     fontSize = 17.sp,
                     modifier = Modifier.weight(1f)
             )
-            Switch(
+            IosSwitch(
                     checked = checked,
                     onCheckedChange = onCheckedChange,
-                    colors =
-                            SwitchDefaults.colors(
-                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                                    checkedTrackColor = SuccessGreen
-                            )
             )
         }
         if (!isLast) {
@@ -959,26 +962,75 @@ fun SettingsToggleRow(
 }
 
 @Composable
+private fun DockGlassIntensityRow(intensity: Int, onIntensityChange: (Int) -> Unit) {
+    val defaultIntensity = SettingsRepository.DEFAULT_LIQUID_GLASS_INTENSITY
+    val colors = MaterialTheme.colorScheme
+
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Glass Intensity", modifier = Modifier.weight(1f), fontSize = 16.sp)
+            Text("$intensity%", color = colors.onSurfaceVariant, fontSize = 15.sp)
+            TextButton(
+                onClick = { onIntensityChange(defaultIntensity) },
+                enabled = intensity != defaultIntensity
+            ) {
+                Text("Reset")
+            }
+        }
+        IosSlider(
+            value = intensity.toFloat(),
+            onValueChange = { onIntensityChange(it.roundToInt()) },
+            modifier = Modifier.fillMaxWidth().semantics {
+                contentDescription = "Glass Intensity"
+                stateDescription = "$intensity%"
+            },
+            valueRange = 0f..100f,
+            steps = 19
+        )
+    }
+    HorizontalDivider(
+        modifier = Modifier.padding(start = 64.dp),
+        color = colors.outline.copy(alpha = 0.1f)
+    )
+}
+
+@Composable
 fun PinKeypadModal(onDismiss: () -> Unit, onComplete: (String) -> Unit) {
     var pin by remember { mutableStateOf("") }
+    val motion = rememberMacOSPopupState(onClosed = onDismiss)
+    val shape = remember { RoundedCornerShape(32.dp) }
+
+    androidx.activity.compose.BackHandler { motion.requestClose() }
 
     Box(
             modifier =
                     Modifier.fillMaxSize()
-                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.5f))
-                            .clickable { onDismiss() },
+                            .macOSPopupScrim(motion, MaterialTheme.colorScheme.background.copy(alpha = 0.5f))
+                            .clickable(
+                                indication = null,
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                onClick = motion::requestClose
+                            ),
             contentAlignment = Alignment.Center
     ) {
-        Surface(
-                modifier = Modifier.width(320.dp).clickable(enabled = false) {},
-                shape = RoundedCornerShape(32.dp),
-                color = MaterialTheme.colorScheme.surface
+        Column(
+                modifier = Modifier
+                        .width(320.dp)
+                        .macOSPopupMotion(motion, 32.dp)
+                        .jellyPopIn(animateIn = false)
+                        .clip(shape)
+                        .alertGlass(shape)
+                        .clickable(
+                            indication = null,
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            onClick = {}
+                        )
         ) {
             Column(
-                    modifier = Modifier.padding(24.dp),
+                    modifier = Modifier.fillMaxWidth().macOSPopupContent(motion).padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text("Set New PIN", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("Set New PIN", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = iosMenuColors().label)
                 Spacer(modifier = Modifier.height(24.dp))
 
                 // Dots
@@ -1016,9 +1068,9 @@ fun PinKeypadModal(onDismiss: () -> Unit, onComplete: (String) -> Unit) {
                                                     if (pin.length == 4) onComplete(pin)
                                                 }
                                             },
-                                            modifier = Modifier.size(64.dp),
+                                            modifier = Modifier.size(64.dp).glassJelly(),
                                             shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.surfaceVariant
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             if (key == "DEL") {
@@ -1038,7 +1090,7 @@ fun PinKeypadModal(onDismiss: () -> Unit, onComplete: (String) -> Unit) {
                     }
                 }
 
-                TextButton(onClick = onDismiss, modifier = Modifier.padding(top = 16.dp)) {
+                TextButton(onClick = motion::requestClose, modifier = Modifier.padding(top = 16.dp)) {
                     Text("Cancel", color = MaterialTheme.colorScheme.primary)
                 }
             }

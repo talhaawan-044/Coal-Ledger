@@ -34,7 +34,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import com.example.awancoalledger.ui.components.DeleteConfirmationDialog
+import com.example.awancoalledger.ui.components.IosMenuPlacement
+import com.example.awancoalledger.ui.components.IosMenuPopover
+import com.example.awancoalledger.ui.components.IosMenuRow
+import com.example.awancoalledger.ui.components.IosMenuSeparator
 import com.example.awancoalledger.ui.components.NoteBackgrounds
 import com.example.awancoalledger.ui.components.NoteBackgroundRenderer
 import com.example.awancoalledger.viewmodel.features.NotesViewModel
@@ -520,110 +527,59 @@ fun NoteEditorScreen(
                                     )
                                 }
                                 // More menu
+                                var moreAnchor by remember { mutableStateOf<Rect?>(null) }
                                 Box {
-                                    IconButton(onClick = { showMoreMenu = true }) {
+                                    IconButton(
+                                        onClick = { showMoreMenu = true },
+                                        modifier = Modifier.onGloballyPositioned { moreAnchor = it.boundsInWindow() }
+                                    ) {
                                         Icon(Icons.Outlined.MoreVert, null, tint = MaterialTheme.colorScheme.primary)
                                     }
-                                    DropdownMenu(
-                                            expanded = showMoreMenu,
-                                            onDismissRequest = { showMoreMenu = false },
-                                            modifier =
-                                                    Modifier.background(
-                                                            MaterialTheme.colorScheme.surface
-                                                    )
+                                    IosMenuPopover(
+                                        item = if (showMoreMenu) Unit else null,
+                                        anchor = moreAnchor,
+                                        onDismiss = { showMoreMenu = false },
+                                        placement = IosMenuPlacement.BelowEnd,
+                                        compact = true,
                                     ) {
-                                        DropdownMenuItem(
-                                                leadingIcon = {
-                                                    Icon(
-                                                            Icons.Outlined.Share,
-                                                            null,
-                                                            tint =
-                                                                    MaterialTheme.colorScheme
-                                                                            .onSurface,
-                                                            modifier = Modifier.size(18.dp)
-                                                    )
-                                                },
-                                                text = {
-                                                    Text(
-                                                            "Share Note",
-                                                            color =
-                                                                    MaterialTheme.colorScheme
-                                                                            .onSurface
-                                                    )
-                                                },
-                                                onClick = {
-                                                    showMoreMenu = false
-                                                    shareNote()
-                                                }
+                                        IosMenuRow(
+                                            label = "Share Note",
+                                            icon = Icons.Outlined.Share,
+                                            compact = true,
+                                            onClick = {
+                                                showMoreMenu = false
+                                                shareNote()
+                                            }
                                         )
-                                        DropdownMenuItem(
-                                                leadingIcon = {
-                                                    Icon(
-                                                            Icons.Outlined.ContentCopy,
-                                                            null,
-                                                            tint =
-                                                                    MaterialTheme.colorScheme
-                                                                            .onSurface,
-                                                            modifier = Modifier.size(18.dp)
-                                                    )
-                                                },
-                                                text = {
-                                                    Text(
-                                                            "Duplicate Note",
-                                                            color =
-                                                                    MaterialTheme.colorScheme
-                                                                            .onSurface
-                                                    )
-                                                },
-                                                onClick = {
-                                                    showMoreMenu = false
-                                                    duplicateNote()
-                                                }
+                                        IosMenuRow(
+                                            label = "Duplicate Note",
+                                            icon = Icons.Outlined.ContentCopy,
+                                            compact = true,
+                                            onClick = {
+                                                showMoreMenu = false
+                                                duplicateNote()
+                                            }
                                         )
-                                        DropdownMenuItem(
-                                                leadingIcon = {
-                                                    Icon(
-                                                            Icons.Outlined.FolderOpen,
-                                                            null,
-                                                            tint =
-                                                                    MaterialTheme.colorScheme
-                                                                            .onSurface,
-                                                            modifier = Modifier.size(18.dp)
-                                                    )
-                                                },
-                                                text = {
-                                                    Text(
-                                                            "Move to Folder",
-                                                            color =
-                                                                    MaterialTheme.colorScheme
-                                                                            .onSurface
-                                                    )
-                                                },
-                                                onClick = {
-                                                    showMoreMenu = false
-                                                    showFolderSheet = true
-                                                }
+                                        IosMenuRow(
+                                            label = "Move to Folder",
+                                            icon = Icons.Outlined.FolderOpen,
+                                            compact = true,
+                                            onClick = {
+                                                showMoreMenu = false
+                                                showFolderSheet = true
+                                            }
                                         )
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                                        DropdownMenuItem(
-                                                leadingIcon = {
-                                                    Icon(
-                                                            Icons.Outlined.Delete,
-                                                            null,
-                                                            tint = MaterialTheme.colorScheme.error,
-                                                            modifier = Modifier.size(18.dp)
-                                                    )
-                                                },
-                                                text = {
-                                                    Text(
-                                                            "Delete Note",
-                                                            color = MaterialTheme.colorScheme.error
-                                                    )
-                                                },
-                                                onClick = {
-                                                    showMoreMenu = false
-                                                    showDeleteConfirm = true
-                                                }
+                                        IosMenuSeparator()
+                                        IosMenuRow(
+                                            label = "Delete Note",
+                                            icon = Icons.Outlined.Delete,
+                                            iconTint = MaterialTheme.colorScheme.error,
+                                            labelColor = MaterialTheme.colorScheme.error,
+                                            compact = true,
+                                            onClick = {
+                                                showMoreMenu = false
+                                                showDeleteConfirm = true
+                                            }
                                         )
                                     }
                                 }

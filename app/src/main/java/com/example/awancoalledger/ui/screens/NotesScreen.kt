@@ -23,6 +23,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -184,46 +187,43 @@ fun NotesScreen(
                         subtitle = "${filteredNotes.size} notes",
                         onBack = { onBack() },
                         actions = {
+                            var sortAnchor by remember { mutableStateOf<Rect?>(null) }
                             Box {
-                                IconButton(onClick = { 
-                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                    showSortMenu = true 
-                                }) {
+                                IconButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                        showSortMenu = true
+                                    },
+                                    modifier = Modifier.onGloballyPositioned { sortAnchor = it.boundsInWindow() }
+                                ) {
                                     Icon(Icons.Outlined.Sort, null, tint = MaterialTheme.colorScheme.primary)
                                 }
-                                DropdownMenu(
-                                        expanded = showSortMenu,
-                                        onDismissRequest = { showSortMenu = false },
-                                        modifier = Modifier.background(MaterialTheme.colorScheme.surface)
+                                IosMenuPopover(
+                                    item = if (showSortMenu) Unit else null,
+                                    anchor = sortAnchor,
+                                    onDismiss = { showSortMenu = false },
+                                    placement = IosMenuPlacement.BelowEnd,
+                                    compact = true,
                                 ) {
                                     NoteSortOrder.entries.forEach { order ->
-                                        DropdownMenuItem(
-                                                text = {
-                                                    Row(
-                                                            verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        if (sortOrder == order) {
-                                                            Icon(
-                                                                    Icons.Outlined.Check,
-                                                                    null,
-                                                                    tint = MaterialTheme.colorScheme.primary,
-                                                                    modifier = Modifier.size(16.dp)
-                                                            )
-                                                            Spacer(Modifier.width(8.dp))
-                                                        } else {
-                                                            Spacer(Modifier.width(24.dp))
-                                                        }
-                                                        Text(
-                                                                order.label,
-                                                                color = MaterialTheme.colorScheme.onSurface,
-                                                                fontSize = 15.sp
-                                                        )
-                                                    }
-                                                },
-                                                onClick = {
-                                                    sortOrder = order
-                                                    showSortMenu = false
-                                                }
+                                        val selected = sortOrder == order
+                                        IosMenuRow(
+                                            label = order.label,
+                                            icon = null,
+                                            compact = true,
+                                            labelColor = if (selected) MaterialTheme.colorScheme.primary else null,
+                                            trailing = if (selected) ({
+                                                Icon(
+                                                    Icons.Outlined.Check,
+                                                    null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }) else null,
+                                            onClick = {
+                                                sortOrder = order
+                                                showSortMenu = false
+                                            }
                                         )
                                     }
                                 }
@@ -420,39 +420,35 @@ fun NotesScreen(
 
     if (showAddFolderDialog) {
         var folderName by remember { mutableStateOf("") }
-        AlertDialog(
+        IOSAlertDialog(
             onDismissRequest = { showAddFolderDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-            title = { Text("New Folder", color = MaterialTheme.colorScheme.onSurface) },
-            text = {
-                Column {
-                    Text("Enter a name for this folder.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
-                    Spacer(Modifier.height(16.dp))
-                    PremiumInput(
-                        label = "Name",
-                        value = folderName,
-                        onValueChange = { folderName = it }
-                    )
-
-                }
+            title = "New Folder",
+            message = "Enter a name for this folder.",
+            content = {
+                PremiumInput(
+                    label = "Name",
+                    value = folderName,
+                    onValueChange = { folderName = it }
+                )
             },
-            confirmButton = {
-                TextButton(
+            buttons = {
+                IOSDialogButton(
+                    text = "Cancel",
+                    onClick = { showAddFolderDialog = false },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                IOSDialogButton(
+                    text = "Save",
                     onClick = {
                         if (folderName.isNotBlank()) {
                             viewModel.addFolder(folderName)
                             showAddFolderDialog = false
                         }
                     },
-                    enabled = folderName.isNotBlank()
-                ) {
-                    Text("Save", color = MaterialTheme.colorScheme.primary)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddFolderDialog = false }) {
-                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                    color = if (folderName.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                    fontWeight = FontWeight.Bold,
+                    isLast = true
+                )
             }
         )
     }

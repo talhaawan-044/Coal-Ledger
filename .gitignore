@@ -17,6 +17,9 @@ local.properties
 # Custom ignores
 *.apk
 .kotlin/
+Liquid_glass_implementation_blueprint.md
+send-apk.sh
+
 
 # Signing keys
 *.jks

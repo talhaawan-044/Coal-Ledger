@@ -1,7 +1,8 @@
 package com.example.awancoalledger.ui.components
 
-import androidx.compose.foundation.background
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -9,16 +10,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.example.awancoalledger.ui.theme.ErrorRed
 import kotlinx.coroutines.delay
-import androidx.compose.material3.MaterialTheme
 
 @Composable
 fun DeleteConfirmationDialog(
@@ -37,94 +41,118 @@ fun DeleteConfirmationDialog(
         }
     }
 
+    val motion = rememberMacOSPopupState(onClosed = onDismiss)
+    val shape = remember { RoundedCornerShape(ALERT_CORNER) }
+    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val scrimColor = Color.Black.copy(alpha = if (dark) 0.42f else 0.24f)
+
     Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        onDismissRequest = motion::requestClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect { window?.setDimAmount(0f) }
+        BackHandler { motion.requestClose() }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.5f)),
+                .macOSPopupScrim(motion, scrimColor)
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() },
+                    onClick = motion::requestClose
+                ),
             contentAlignment = Alignment.Center
         ) {
             Column(
                 modifier = Modifier
-                    .width(280.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                    .width(292.dp)
+                    .macOSPopupMotion(motion, ALERT_CORNER)
+                    .jellyPopIn(animateIn = false)
+                    .shadow(22.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = 0.28f), spotColor = Color.Black.copy(alpha = 0.28f))
+                    .clip(shape)
+                    .alertGlass(shape)
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
+                        onClick = {}
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Spacer(modifier = Modifier.height(20.dp))
-                
-                // Title
-                Text(
-                    text = title,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-                
-                Spacer(modifier = Modifier.height(8.dp))
-                
-                // Message
-                Text(
-                    text = message,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                    fontSize = 13.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-                
-                Spacer(modifier = Modifier.height(20.dp))
-                
-                // Horizontal Divider
-                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
-                
-                // Buttons Row
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .macOSPopupContent(motion),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Cancel Button
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clickable { onDismiss() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Cancel",
-                            color = MaterialTheme.colorScheme.primary,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                    
-                    // Vertical Divider
-                    VerticalDivider(
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f),
-                        modifier = Modifier.fillMaxHeight()
+                    Spacer(modifier = Modifier.height(20.dp))
+
+                    Text(
+                        text = title,
+                        color = iosMenuColors().label,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp)
                     )
-                    
-                    // Delete Button
-                    Box(
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Text(
+                        text = message,
+                        color = iosMenuColors().secondaryLabel,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+
+                    Spacer(modifier = Modifier.height(20.dp))
+
+                    HorizontalDivider(color = iosMenuColors().separator, thickness = 0.5.dp)
+
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clickable(enabled = isEnabled) { onConfirm() },
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = if (isEnabled) "Delete" else "Delete ($timeLeft)",
-                            color = if (isEnabled) ErrorRed else ErrorRed.copy(alpha = 0.4f),
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable { motion.requestClose() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Cancel",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+
+                        VerticalDivider(
+                            color = iosMenuColors().separator,
+                            modifier = Modifier.fillMaxHeight(),
+                            thickness = 0.5.dp
                         )
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable(enabled = isEnabled) { onConfirm() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isEnabled) "Delete" else "Delete ($timeLeft)",
+                                color = if (isEnabled) ErrorRed else ErrorRed.copy(alpha = 0.4f),
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }

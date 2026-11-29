@@ -1,0 +1,139 @@
+package com.example.awancoalledger.ui.components.backdrop.shadow
+
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.layer.CompositingStrategy
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.requireGraphicsContext
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
+import com.example.awancoalledger.ui.components.backdrop.internal.ShapeProvider
+import com.example.awancoalledger.ui.components.backdrop.internal.clipOutline
+import com.example.awancoalledger.ui.components.backdrop.isRenderEffectSupported
+import kotlin.math.ceil
+
+internal class InnerShadowElement(
+    val shapeProvider: ShapeProvider,
+    val shadow: () -> InnerShadow?
+) : ModifierNodeElement<InnerShadowNode>() {
+
+    override fun create(): InnerShadowNode = InnerShadowNode(shapeProvider, shadow)
+
+    override fun update(node: InnerShadowNode) {
+        node.shapeProvider = shapeProvider
+        node.shadow = shadow
+        node.invalidateDraw()
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "innerShadow"
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is InnerShadowElement) return false
+        return shapeProvider == other.shapeProvider && shadow == other.shadow
+    }
+
+    override fun hashCode(): Int = 31 * shapeProvider.hashCode() + shadow.hashCode()
+}
+
+internal class InnerShadowNode(
+    var shapeProvider: ShapeProvider,
+    var shadow: () -> InnerShadow?
+) : DrawModifierNode, Modifier.Node() {
+
+    override val shouldAutoInvalidate: Boolean = false
+    private var shadowLayer: GraphicsLayer? = null
+    private val paint = Paint()
+    private var clipPath: Path? = null
+    private var prevRadius = Float.NaN
+
+    override fun ContentDrawScope.draw() {
+        drawContent()
+        if (!isRenderEffectSupported()) return
+        if (size.width < 1f || size.height < 1f) return
+        val shadow = shadow() ?: return
+        val shadowLayer = shadowLayer ?: return
+
+        val size = size
+        val density: Density = this
+        val layoutDirection = layoutDirection
+        val radius = shadow.radius.toPx()
+        val offsetX = shadow.offset.x.toPx()
+        val offsetY = shadow.offset.y.toPx()
+
+        val outline = shapeProvider.shape.createOutline(size, layoutDirection, density)
+        val clipPath = if (outline is Outline.Rounded) {
+            clipPath ?: Path().also { clipPath = it }
+        } else {
+            null
+        }
+
+        configurePaint(shadow)
+
+        shadowLayer.alpha = shadow.alpha
+        shadowLayer.blendMode = shadow.blendMode
+        if (prevRadius != radius) {
+            shadowLayer.renderEffect = if (radius > 0f && radius.isFinite()) {
+                BlurEffect(radius, radius, TileMode.Decal)
+            } else {
+                null
+            }
+            prevRadius = radius
+        }
+        val layerSize = IntSize(
+            ceil(size.width).toInt().coerceAtLeast(1),
+            ceil(size.height).toInt().coerceAtLeast(1)
+        )
+        shadowLayer.record(layerSize) {
+            val canvas = drawContext.canvas
+            canvas.save()
+            canvas.clipOutline(outline, clipPath)
+            canvas.drawOutline(outline, paint)
+            canvas.translate(offsetX, offsetY)
+            canvas.drawOutline(outline, InnerShadowMaskPaint)
+            canvas.translate(-offsetX, -offsetY)
+            canvas.restore()
+        }
+
+        val canvas = drawContext.canvas
+        canvas.save()
+        canvas.clipOutline(outline, clipPath)
+        drawLayer(shadowLayer)
+        canvas.restore()
+    }
+
+    override fun onAttach() {
+        shadowLayer = requireGraphicsContext().createGraphicsLayer().apply {
+            compositingStrategy = CompositingStrategy.Offscreen
+        }
+    }
+
+    override fun onDetach() {
+        val graphicsContext = requireGraphicsContext()
+        shadowLayer?.let { layer ->
+            graphicsContext.releaseGraphicsLayer(layer)
+            shadowLayer = null
+        }
+    }
+
+    private fun DrawScope.configurePaint(shadow: InnerShadow) {
+        paint.color = shadow.color
+    }
+}
+
+private val InnerShadowMaskPaint = Paint().apply { blendMode = BlendMode.Clear }
