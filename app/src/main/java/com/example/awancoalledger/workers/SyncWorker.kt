@@ -153,6 +153,7 @@ class SyncWorker(
                     "isFullTank" to e.countsAsFullTank(),
                     "date" to e.date, "syncId" to e.syncId, "lastUpdated" to e.lastUpdated
                 )
+                data["isRoundTrip"] = e.trip?.isRoundTrip ?: FieldValue.delete()
                 data["note"] = e.note?.trim()?.takeIf { it.isNotEmpty() } ?: FieldValue.delete()
                 data
             }

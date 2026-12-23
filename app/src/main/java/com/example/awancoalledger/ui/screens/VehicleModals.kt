@@ -79,10 +79,10 @@ fun AddVehicleModal(
     var attemptedSave by remember { mutableStateOf(false) }
     val parsedMileage =
             if (mileage.isBlank()) 0.0
-            else mileage.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
+            else parseFlexibleNumber(mileage)?.takeIf { it >= 0 }
     val parsedOilInterval =
             if (oilIntervalText.isBlank()) null
-            else oilIntervalText.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
+            else parseFlexibleNumber(oilIntervalText)?.takeIf { it > 0 }
     val invalidOilInterval = oilIntervalText.isNotBlank() && parsedOilInterval == null
 
     ModalBottomSheet(
@@ -253,29 +253,29 @@ fun EditVehicleModal(
         onUpdate: (Vehicle) -> Unit,
         onDelete: () -> Unit
 ) {
-    var name by remember { mutableStateOf(vehicle.name) }
-    var plate by remember { mutableStateOf(vehicle.plateNumber) }
-    var mileage by remember { mutableStateOf(formatEditableNumber(vehicle.currentMileage)) }
-    var oilIntervalText by remember {
+    var name by remember(vehicle.id) { mutableStateOf(vehicle.name) }
+    var plate by remember(vehicle.id) { mutableStateOf(vehicle.plateNumber) }
+    var mileage by remember(vehicle.id) { mutableStateOf(formatEditableNumber(vehicle.currentMileage)) }
+    var oilIntervalText by remember(vehicle.id) {
         mutableStateOf(
                 vehicle.oilChangeIntervalKm
-                        ?.takeIf { it > 0 }
+                        ?.takeIf { it.isFinite() && it > 0 }
                         ?.let(::formatEditableNumber)
                         .orEmpty()
         )
     }
-    var tokenTaxExpiry by remember { mutableStateOf(vehicle.tokenTaxExpiry) }
-    var fitnessExpiry by remember { mutableStateOf(vehicle.fitnessExpiry) }
-    var routePermitExpiry by remember { mutableStateOf(vehicle.routePermitExpiry) }
-    var insuranceExpiry by remember { mutableStateOf(vehicle.insuranceExpiry) }
-    var type by remember { mutableStateOf(vehicle.type) }
-    var isPrimary by remember { mutableStateOf(vehicle.isPrimary) }
-    var attemptedSave by remember { mutableStateOf(false) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    val parsedMileage = mileage.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
+    var tokenTaxExpiry by remember(vehicle.id) { mutableStateOf(vehicle.tokenTaxExpiry) }
+    var fitnessExpiry by remember(vehicle.id) { mutableStateOf(vehicle.fitnessExpiry) }
+    var routePermitExpiry by remember(vehicle.id) { mutableStateOf(vehicle.routePermitExpiry) }
+    var insuranceExpiry by remember(vehicle.id) { mutableStateOf(vehicle.insuranceExpiry) }
+    var type by remember(vehicle.id) { mutableStateOf(vehicle.type) }
+    var isPrimary by remember(vehicle.id) { mutableStateOf(vehicle.isPrimary) }
+    var attemptedSave by remember(vehicle.id) { mutableStateOf(false) }
+    var showDeleteConfirm by remember(vehicle.id) { mutableStateOf(false) }
+    val parsedMileage = parseFlexibleNumber(mileage)?.takeIf { it >= 0 }
     val parsedOilInterval =
             if (oilIntervalText.isBlank()) null
-            else oilIntervalText.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
+            else parseFlexibleNumber(oilIntervalText)?.takeIf { it > 0 }
     val invalidOilInterval = oilIntervalText.isNotBlank() && parsedOilInterval == null
 
     ModalBottomSheet(
@@ -474,7 +474,9 @@ private fun DocumentExpirySection(
 ) {
     val hasAnyDate =
             listOf(tokenTaxExpiry, fitnessExpiry, routePermitExpiry, insuranceExpiry).any { it != null }
-    var expanded by remember { mutableStateOf(hasAnyDate) }
+    var expanded by remember(tokenTaxExpiry, fitnessExpiry, routePermitExpiry, insuranceExpiry) {
+        mutableStateOf(hasAnyDate)
+    }
     var activePicker by remember { mutableStateOf<String?>(null) }
     val dateFormatter = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
 
@@ -659,7 +661,7 @@ fun LogEntryModal(
         onUpdateFuel: (FuelEntry) -> Unit,
         onUpdateService: (MaintenanceEntry) -> Unit
 ) {
-    var mode by remember {
+    var mode by remember(entry) {
         mutableIntStateOf(
                 when {
                     entry is FuelEntry -> 0
@@ -670,7 +672,7 @@ fun LogEntryModal(
         )
     }
 
-    var mileage by remember {
+    var mileage by remember(entry) {
         mutableStateOf(
                 when (entry) {
                     is FuelEntry -> formatEditableNumber(entry.mileage)
@@ -679,10 +681,10 @@ fun LogEntryModal(
                 }
         )
     }
-    var liters by remember {
+    var liters by remember(entry) {
         mutableStateOf(if (entry is FuelEntry) formatEditableNumber(entry.liters) else "")
     }
-    var amount by remember {
+    var amount by remember(entry) {
         mutableStateOf(
                 when (entry) {
                     is FuelEntry -> formatEditableNumber(entry.amount)
@@ -691,7 +693,7 @@ fun LogEntryModal(
                 }
         )
     }
-    var pricePerLiter by remember {
+    var pricePerLiter by remember(entry) {
         mutableStateOf(
                 when {
                     entry is FuelEntry && entry.liters > 0 && entry.amount > 0 ->
@@ -702,21 +704,21 @@ fun LogEntryModal(
                 }
         )
     }
-    var autoCalcField by remember { mutableStateOf<String?>(null) }
-    var desc by remember {
+    var autoCalcField by remember(entry) { mutableStateOf<String?>(null) }
+    var desc by remember(entry) {
         mutableStateOf(if (entry is MaintenanceEntry) entry.description else "")
     }
-    var serviceCategory by remember {
+    var serviceCategory by remember(entry) {
         mutableStateOf(
                 if (entry is MaintenanceEntry && entry.type != MaintenanceCategory.OIL_CHANGE)
                         entry.type
                 else MaintenanceCategory.OTHER
         )
     }
-    var isFullTank by remember {
+    var isFullTank by remember(entry) {
         mutableStateOf(if (entry is FuelEntry) entry.countsAsFullTank() else true)
     }
-    var note by remember {
+    var note by remember(entry) {
         mutableStateOf(
                 when (entry) {
                     is FuelEntry -> entry.note.orEmpty()
@@ -725,21 +727,45 @@ fun LogEntryModal(
                 }
         )
     }
-    var selectedDate by remember {
+    var selectedDate by remember(entry) {
         mutableLongStateOf(
                 if (entry is FuelEntry) entry.date
                 else if (entry is MaintenanceEntry) entry.date else System.currentTimeMillis()
         )
     }
 
-    var attemptedSave by remember { mutableStateOf(false) }
+    var attemptedSave by remember(entry) { mutableStateOf(false) }
     val optionalMileage = mode == 2 && mileage.isBlank()
     val reading =
             if (optionalMileage) 0.0
-            else mileage.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
-    val cost = amount.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
-    val trip = remember { TripDraft((entry as? FuelEntry)?.trip, defaultAvoidMotorways = vehicleType == "BIKE") }
-    val volume = liters.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
+            else parseFlexibleNumber(mileage)?.takeIf { it >= 0 }
+    val cost = parseFlexibleNumber(amount)?.takeIf { it >= 0 }
+    val trip = remember(entry) { TripDraft((entry as? FuelEntry)?.trip, defaultAvoidMotorways = vehicleType == "BIKE") }
+    val tripAnchorInfo = remember(entry, previous, currentOdometer) {
+        if (entry is FuelEntry) {
+            val prevFill = previous
+                .filter { it.id != entry.id && it.mileage > 0 && it.mileage < entry.mileage }
+                .maxByOrNull { it.mileage }
+                ?.mileage
+            val savedTripKm = entry.trip?.tripKm?.takeIf { it.isFinite() && it > 0 }
+            val derivedBase = savedTripKm
+                ?.takeIf { entry.mileage > it }
+                ?.let { kotlin.math.round(entry.mileage - it) }
+            when {
+                prevFill != null && derivedBase != null && kotlin.math.abs(derivedBase - prevFill) <= 2.0 ->
+                    prevFill to true
+                derivedBase != null && (prevFill == null || derivedBase > prevFill) ->
+                    derivedBase to true
+                prevFill != null -> prevFill to false
+                else -> 0.0 to false
+            }
+        } else {
+            currentOdometer to false
+        }
+    }
+    val tripBaseOdometer = tripAnchorInfo.first
+    var odometerLinkedToTrip by remember(entry) { mutableStateOf(tripAnchorInfo.second) }
+    val volume = parseFlexibleNumber(liters)?.takeIf { it > 0 }
     val odometerWarning =
             if (entry == null && currentOdometer > 0 && reading != null && !optionalMileage) {
                 when {
@@ -755,9 +781,18 @@ fun LogEntryModal(
 
     fun onLitersChanged(newValue: String) {
         liters = newValue
-        val l = newValue.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 } ?: return
-        val p = pricePerLiter.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
-        val c = amount.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
+        val l = parseFlexibleNumber(newValue)?.takeIf { it > 0 }
+        if (l == null) {
+            if (newValue.isBlank()) {
+                when (autoCalcField) {
+                    "cost" -> { amount = ""; autoCalcField = null }
+                    "price" -> { pricePerLiter = ""; autoCalcField = null }
+                }
+            }
+            return
+        }
+        val p = parseFlexibleNumber(pricePerLiter)?.takeIf { it > 0 }
+        val c = parseFlexibleNumber(amount)?.takeIf { it > 0 }
         if (p != null && (amount.isBlank() || autoCalcField == "cost")) {
             amount = formatRoundedNumber(l * p)
             autoCalcField = "cost"
@@ -769,9 +804,18 @@ fun LogEntryModal(
 
     fun onCostChanged(newValue: String) {
         amount = newValue
-        val c = newValue.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 } ?: return
-        val p = pricePerLiter.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
-        val l = liters.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
+        val c = parseFlexibleNumber(newValue)?.takeIf { it > 0 }
+        if (c == null) {
+            if (mode == 0 && newValue.isBlank()) {
+                when (autoCalcField) {
+                    "liters" -> { liters = ""; autoCalcField = null }
+                    "price" -> { pricePerLiter = ""; autoCalcField = null }
+                }
+            }
+            return
+        }
+        val p = parseFlexibleNumber(pricePerLiter)?.takeIf { it > 0 }
+        val l = parseFlexibleNumber(liters)?.takeIf { it > 0 }
         if (mode == 0) {
             if (p != null && (liters.isBlank() || autoCalcField == "liters")) {
                 liters = formatRoundedNumber(c / p)
@@ -785,15 +829,24 @@ fun LogEntryModal(
 
     fun onPriceChanged(newValue: String) {
         pricePerLiter = newValue
-        val p = newValue.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 } ?: return
-        val l = liters.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
-        val c = amount.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
-        if (l != null) {
-            amount = formatRoundedNumber(l * p)
-            autoCalcField = "cost"
-        } else if (c != null) {
+        val p = parseFlexibleNumber(newValue)?.takeIf { it > 0 }
+        if (p == null) {
+            if (newValue.isBlank()) {
+                when (autoCalcField) {
+                    "liters" -> { liters = ""; autoCalcField = null }
+                    "cost" -> { amount = ""; autoCalcField = null }
+                }
+            }
+            return
+        }
+        val l = parseFlexibleNumber(liters)?.takeIf { it > 0 }
+        val c = parseFlexibleNumber(amount)?.takeIf { it > 0 }
+        if (c != null && (liters.isBlank() || autoCalcField == "liters")) {
             liters = formatRoundedNumber(c / p)
             autoCalcField = "liters"
+        } else if (l != null) {
+            amount = formatRoundedNumber(l * p)
+            autoCalcField = "cost"
         }
     }
 
@@ -843,7 +896,10 @@ fun LogEntryModal(
                         EntryNumberField(
                                 label = if (mode == 2) "Odometer (km, optional)" else "Odometer (km)",
                                 value = mileage,
-                                onChange = { mileage = it },
+                                onChange = {
+                                    mileage = it
+                                    odometerLinkedToTrip = false
+                                },
                                 invalid = attemptedSave && reading == null,
                                 error = "Enter a valid reading.",
                                 hint =
@@ -1012,22 +1068,14 @@ fun LogEntryModal(
                     }
                 }
                 if (mode == 0) {
-                    val effectivePrice = pricePerLiter.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 } ?: lastFuelPrice
+                    val effectivePrice = parseFlexibleNumber(pricePerLiter)?.takeIf { it > 0 } ?: lastFuelPrice
                     val fallbackSaved = if (savedTrips.isNotEmpty()) savedTrips else {
-                        previous.mapNotNull { it.trip }.distinct().map { SavedTripOption(it, emptyList(), 1) }
-                    }
-                    // When editing an existing entry, anchor trip distance to the previous fill-up
-                    // instead of the vehicle's current odometer (which already includes this entry).
-                    val tripBaseOdometer = remember(entry, previous, currentOdometer) {
-                        if (entry is FuelEntry) {
-                            previous
-                                .filter { it.id != entry.id && it.mileage > 0 && it.mileage < entry.mileage }
-                                .maxByOrNull { it.mileage }
-                                ?.mileage
-                                ?: 0.0
-                        } else {
-                            currentOdometer
-                        }
+                        previous
+                            .mapNotNull { it.trip }
+                            .distinctBy {
+                                "${it.tripFrom.trim().lowercase(Locale.getDefault())}|${it.tripTo.trim().lowercase(Locale.getDefault())}|${it.tripVia.orEmpty().trim().lowercase(Locale.getDefault())}|${it.tripKm}|${it.isRoundTrip == true}"
+                            }
+                            .map { SavedTripOption(it, emptyList(), 1) }
                     }
                     TripFields(
                         draft = trip,
@@ -1038,7 +1086,14 @@ fun LogEntryModal(
                         fuelPricePerLiter = effectivePrice,
                         baseOdometer = tripBaseOdometer,
                         currentEnteredOdometer = reading,
+                        odometerLinkedToTrip = odometerLinkedToTrip,
+                        onDistanceChanged = { newKm ->
+                            if (odometerLinkedToTrip && tripBaseOdometer > 0 && newKm != null && newKm > 0) {
+                                mileage = formatRoundedNumber(tripBaseOdometer + newKm, scale = 0)
+                            }
+                        },
                         onApplyOdometer = { suggested ->
+                            odometerLinkedToTrip = true
                             mileage = formatRoundedNumber(suggested, scale = 0)
                         }
                     )
@@ -1135,9 +1190,13 @@ internal fun EntryNumberField(
         modifier: Modifier = Modifier,
         hint: String? = null
 ) {
+    val thousandsTransform = remember { DecimalThousandsVisualTransformation() }
     OutlinedTextField(
             value = value,
-            onValueChange = onChange,
+            onValueChange = { raw ->
+                val sanitized = sanitizeDecimalInput(raw)
+                if (sanitized != value) onChange(sanitized)
+            },
             modifier = modifier.fillMaxWidth(),
             label = { Text(label) },
             singleLine = true,
@@ -1146,6 +1205,7 @@ internal fun EntryNumberField(
                     androidx.compose.foundation.text.KeyboardOptions(
                             keyboardType = KeyboardType.Decimal
                     ),
+            visualTransformation = thousandsTransform,
             isError = invalid,
             supportingText =
                     when {

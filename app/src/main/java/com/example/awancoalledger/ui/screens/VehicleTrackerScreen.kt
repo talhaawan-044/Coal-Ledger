@@ -549,7 +549,7 @@ fun VehicleTrackerScreen(
                                 val presentCategories =
                                         maintenanceEntries
                                                 .filter { it.type != MaintenanceCategory.OIL_CHANGE }
-                                                .map { it.type }
+                                                .map { MaintenanceCategory.label(it.type) }
                                                 .distinct()
                                 if (presentCategories.size > 1 || selectedServiceCategory != null) {
                                     Row(
@@ -562,14 +562,14 @@ fun VehicleTrackerScreen(
                                                 selected = selectedServiceCategory == null,
                                                 onClick = { selectedServiceCategory = null }
                                         )
-                                        presentCategories.forEach { cat ->
+                                        presentCategories.forEach { catLabel ->
                                             CategoryFilterChip(
-                                                    label = MaintenanceCategory.label(cat),
-                                                    selected = selectedServiceCategory == cat,
+                                                    label = catLabel,
+                                                    selected = selectedServiceCategory == catLabel,
                                                     onClick = {
                                                         selectedServiceCategory =
-                                                                if (selectedServiceCategory == cat) null
-                                                                else cat
+                                                                if (selectedServiceCategory == catLabel) null
+                                                                else catLabel
                                                     }
                                             )
                                         }
@@ -591,17 +591,21 @@ fun VehicleTrackerScreen(
                                                 .filter {
                                                     it.type != MaintenanceCategory.OIL_CHANGE &&
                                                             (selectedServiceCategory == null ||
-                                                                    it.type == selectedServiceCategory)
+                                                                    MaintenanceCategory.label(it.type) == selectedServiceCategory)
                                                 }
                                                 .map { it to "MAINTENANCE" }
                                 else ->
                                         (fuelEntries.map { it to "FUEL" } +
                                                 maintenanceEntries.map { it to "MAINTENANCE" })
-                            }.sortedByDescending { pair ->
-                                val entry = pair.first
-                                if (entry is FuelEntry) entry.date
-                                else (entry as MaintenanceEntry).date
-                            }
+                            }.sortedWith(
+                                compareByDescending<Pair<Any, String>> { (entry, _) ->
+                                    if (entry is FuelEntry) entry.date else (entry as MaintenanceEntry).date
+                                }.thenByDescending { (entry, _) ->
+                                    if (entry is FuelEntry) entry.mileage else (entry as MaintenanceEntry).mileage
+                                }.thenByDescending { (entry, _) ->
+                                    if (entry is FuelEntry) entry.id else (entry as MaintenanceEntry).id
+                                }
+                            )
 
                     if (tabEntries.isNotEmpty() || searchQuery.isNotBlank()) {
                         item(key = "log_search_bar") {
@@ -881,7 +885,7 @@ fun VehicleTrackerScreen(
                     .sortedByDescending { it.date }
                     .groupBy { entry ->
                         val t = requireNotNull(entry.trip)
-                        "${t.tripFrom.trim().lowercase(Locale.getDefault())}|${t.tripTo.trim().lowercase(Locale.getDefault())}|${t.tripVia.orEmpty().trim().lowercase(Locale.getDefault())}|${kotlin.math.round(t.tripKm)}"
+                        "${t.tripFrom.trim().lowercase(Locale.getDefault())}|${t.tripTo.trim().lowercase(Locale.getDefault())}|${t.tripVia.orEmpty().trim().lowercase(Locale.getDefault())}|${kotlin.math.round(t.tripKm)}|${t.isRoundTrip == true}"
                     }
                     .values
                     .map { group ->
@@ -1202,7 +1206,8 @@ private fun GarageVehicleCard(
         val oilAccent =
                 when {
                     !hasOilSchedule -> muted
-                    kmsRemaining <= 0 -> Color(0xFFFF6961)
+                    kmsRemaining < 0 -> Color(0xFFFF6961)
+                    kmsRemaining == 0.0 -> iOSOrange
                     kmsRemaining < 500 -> iOSOrange
                     else -> iOSGreen
                 }

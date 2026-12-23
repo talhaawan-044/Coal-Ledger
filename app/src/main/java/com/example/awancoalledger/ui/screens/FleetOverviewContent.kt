@@ -38,10 +38,10 @@ internal fun FleetOverviewContent(
     val totalSpend = totalFuel + totalMaint
     val totalLiters = summaries.sumOf { it.liters }
     val totalDistance = summaries.sumOf { it.distanceKm }
-    val overdueCount = summaries.count { it.hasOilSchedule && it.kmsRemainingForOilChange <= 0 }
+    val overdueCount = summaries.count { it.hasOilSchedule && it.kmsRemainingForOilChange < 0 }
     val dueSoonCount =
             summaries.count {
-                it.hasOilSchedule && it.kmsRemainingForOilChange > 0 && it.kmsRemainingForOilChange < 500
+                it.hasOilSchedule && it.kmsRemainingForOilChange >= 0 && it.kmsRemainingForOilChange < 500
             }
     val docExpiringVehicles =
             summaries.count { it.vehicle.documentExpiryAlerts().isNotEmpty() }
@@ -246,7 +246,8 @@ internal fun FleetOverviewContent(
             val oilStatus =
                     when {
                         !summary.hasOilSchedule -> null
-                        summary.kmsRemainingForOilChange <= 0 -> "Oil overdue" to iOSRed
+                        summary.kmsRemainingForOilChange < 0 -> "Oil overdue" to iOSRed
+                        summary.kmsRemainingForOilChange == 0.0 -> "Oil due now" to iOSOrange
                         summary.kmsRemainingForOilChange < 500 -> "Oil due soon" to iOSOrange
                         else -> "Oil OK" to iOSGreen
                     }
@@ -285,7 +286,7 @@ internal fun FleetOverviewContent(
                                 }
                             }
                             Text(
-                                    "${v.plateNumber} · %,.0f km".format(v.currentMileage),
+                                    "${v.plateNumber} · ${"%,.0f".format(v.currentMileage)} km",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

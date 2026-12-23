@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.awancoalledger.data.MaintenanceEntry
+import com.example.awancoalledger.data.countsAsFullTank
 import com.example.awancoalledger.ui.components.ScreenHeader
 import com.example.awancoalledger.ui.theme.iOSBlue
 import com.example.awancoalledger.ui.theme.iOSGreen
@@ -85,6 +86,12 @@ fun OilCycleDetailScreen(
     val kmsRemaining by viewModel.kmsRemainingForOilChange.collectAsState()
     val allFuelEntries by viewModel.allFuelEntries.collectAsState()
     val allMaintenanceEntries by viewModel.allMaintenanceEntries.collectAsState()
+
+    LaunchedEffect(oilChangeId, vehicle) {
+        if (vehicle == null) {
+            viewModel.ensureVehicleSelectedForOilChange(oilChangeId)
+        }
+    }
 
     val isCurrentCycle = oilChangeId == CURRENT_OIL_CYCLE_ID
     val oilChange = remember(allMaintenanceEntries, oilChangeId, isCurrentCycle) {
@@ -368,7 +375,8 @@ private fun OilDetailHeroCard(
     val hasPrevOil = cycle.prevOil != null && cycle.prevOil.mileage > 0
     val liveAccent = when {
         !hasPrevOil || oilInterval <= 0 -> iOSBlue
-        kmsRemaining <= 0 -> Color(0xFFFF6961)
+        kmsRemaining < 0 -> Color(0xFFFF6961)
+        kmsRemaining == 0.0 -> iOSOrange
         kmsRemaining < 500 -> iOSOrange
         else -> iOSGreen
     }
@@ -699,12 +707,24 @@ private fun CityRouteNetworkCard(
             }
 
             // Legend row
+            val hasRoundTrip = remember(cycle.groupedTrips) {
+                cycle.groupedTrips.any { it.trip.isRoundTrip == true }
+            }
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 SplitLegend("Motorway", "${cycle.motorwayKm.roundToInt()} km", iOSOrange)
                 SplitLegend("GT / Other", "${cycle.nonMotorwayKm.roundToInt()} km", iOSGreen)
+                if (hasRoundTrip) {
+                    Text(
+                        "⇄ Two-way",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             // Interactive graph canvas with clickable curved lines & city nodes
@@ -768,8 +788,16 @@ private fun CityRouteNetworkCard(
                         // Guarantee consistent normal direction regardless of A->B vs B->A
                         val dirSign = if (a <= b) 1f else -1f
                         val offsetFactor = if (sibCount == 1) 0f else (sibPos - (sibCount - 1) / 2f) * curveStepPx
-                        val control = Offset(mid.x + nx * dirSign * offsetFactor, mid.y + ny * dirSign * offsetFactor)
-                        val curveMid = quadBezier(start, control, end, 0.5f)
+                        val control = if (a == b) {
+                            Offset(start.x, start.y - 36f)
+                        } else {
+                            Offset(mid.x + nx * dirSign * offsetFactor, mid.y + ny * dirSign * offsetFactor)
+                        }
+                        val curveMid = if (a == b) {
+                            Offset(start.x, start.y - 28f)
+                        } else {
+                            quadBezier(start, control, end, 0.5f)
+                        }
                         val mw = isMotorwayTrip(group.trip)
                         val edgeColor = when {
                             mw -> iOSOrange
@@ -834,6 +862,45 @@ private fun CityRouteNetworkCard(
                             color = edge.color.copy(alpha = alpha),
                             style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
                         )
+
+                        // Direction arrowheads: double-ended for round trips, single-ended for one-way
+                        val isSameCity = edge.start == edge.end
+                        if (!isSameCity) {
+                            val arrowLen = 8.dp.toPx()
+                            val arrowHalfWidth = 4.5.dp.toPx()
+                            val arrowColor = edge.color.copy(alpha = alpha)
+
+                            fun drawChevron(t: Float, pointForward: Boolean) {
+                                val tip = quadBezier(edge.start, edge.control, edge.end, t)
+                                val refT = if (pointForward) (t - 0.05f).coerceIn(0f, 1f) else (t + 0.05f).coerceIn(0f, 1f)
+                                val ref = quadBezier(edge.start, edge.control, edge.end, refT)
+                                val vx = tip.x - ref.x
+                                val vy = tip.y - ref.y
+                                val vLen = hypot(vx.toDouble(), vy.toDouble()).toFloat()
+                                if (vLen < 0.5f) return
+                                val ux = vx / vLen
+                                val uy = vy / vLen
+                                val px = -uy
+                                val py = ux
+                                val baseX = tip.x - ux * arrowLen
+                                val baseY = tip.y - uy * arrowLen
+                                val arrowPath = Path().apply {
+                                    moveTo(baseX + px * arrowHalfWidth, baseY + py * arrowHalfWidth)
+                                    lineTo(tip.x, tip.y)
+                                    lineTo(baseX - px * arrowHalfWidth, baseY - py * arrowHalfWidth)
+                                }
+                                drawPath(
+                                    path = arrowPath,
+                                    color = arrowColor,
+                                    style = Stroke(width = (strokeWidth * 0.78f).coerceAtLeast(2.dp.toPx()), cap = StrokeCap.Round)
+                                )
+                            }
+
+                            drawChevron(t = 0.86f, pointForward = true)
+                            if (edge.group.trip.isRoundTrip == true) {
+                                drawChevron(t = 0.14f, pointForward = false)
+                            }
+                        }
                     }
 
                     nodePositions.forEachIndexed { idx, pos ->
@@ -875,10 +942,11 @@ private fun CityRouteNetworkCard(
                         selectedCityKey != null -> touchesSelectedCity
                         else -> true
                     }
+                    val rtPrefix = if (edge.group.trip.isRoundTrip == true) "⇄ " else ""
                     val kmText = if (edge.group.count > 1) {
-                        "%,.0f km · %d×".format(edge.group.trip.tripKm, edge.group.count)
+                        "$rtPrefix%,.0f km · %d×".format(edge.group.trip.tripKm, edge.group.count)
                     } else {
-                        "%,.0f km".format(edge.group.trip.tripKm)
+                        "$rtPrefix%,.0f km".format(edge.group.trip.tripKm)
                     }
                     Box(
                         Modifier.offset {
@@ -951,8 +1019,12 @@ private fun SelectedRouteDetailCard(
         !group.trip.tripVia.isNullOrBlank() -> iOSGreen
         else -> iOSBlue
     }
-    val avgKmL = if (group.totalLiters > 0 && group.totalKm > 0) group.totalKm / group.totalLiters else null
-    val avgCostKm = if (group.totalCost > 0 && group.totalKm > 0) group.totalCost / group.totalKm else null
+    val fullTankEntries = group.entries.filter { it.countsAsFullTank() }
+    val fullTankKm = fullTankEntries.sumOf { it.trip?.tripKm ?: 0.0 }
+    val fullTankLiters = fullTankEntries.sumOf { it.liters }
+    val fullTankCost = fullTankEntries.sumOf { it.amount }
+    val avgKmL = if (fullTankLiters > 0 && fullTankKm > 0) fullTankKm / fullTankLiters else null
+    val avgCostKm = if (fullTankCost > 0 && fullTankKm > 0) fullTankCost / fullTankKm else null
 
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -961,22 +1033,52 @@ private fun SelectedRouteDetailCard(
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val isRoundTrip = group.trip.isRoundTrip == true
+                val arrow = if (isRoundTrip) "⇄" else "→"
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "${group.trip.tripFrom} → ${group.trip.tripTo}",
+                        "${group.trip.tripFrom} $arrow ${group.trip.tripTo}",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
-                    group.trip.tripVia?.takeIf { it.isNotBlank() }?.let { via ->
-                        Spacer(Modifier.height(3.dp))
-                        Surface(shape = RoundedCornerShape(50), color = badgeColor.copy(alpha = 0.14f)) {
-                            Text(
-                                "via $via",
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = badgeColor
-                            )
+                    if (isRoundTrip) {
+                        Text(
+                            "Two-way: ${group.trip.tripFrom} → ${group.trip.tripTo} → ${group.trip.tripFrom}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (isRoundTrip || !group.trip.tripVia.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isRoundTrip) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        "Round trip",
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            group.trip.tripVia?.takeIf { it.isNotBlank() }?.let { via ->
+                                Surface(shape = RoundedCornerShape(50), color = badgeColor.copy(alpha = 0.14f)) {
+                                    Text(
+                                        "via $via",
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = badgeColor
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1003,7 +1105,7 @@ private fun SelectedRouteDetailCard(
             )
             group.entries.forEach { entry ->
                 val tripKm = entry.trip?.tripKm ?: 0.0
-                val tripKmL = if (tripKm > 0 && entry.liters > 0) "%.1f km/L".format(tripKm / entry.liters) else null
+                val tripKmL = if (entry.countsAsFullTank() && tripKm > 0 && entry.liters > 0) "%.1f km/L".format(tripKm / entry.liters) else null
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(

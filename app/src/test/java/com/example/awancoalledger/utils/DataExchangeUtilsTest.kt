@@ -244,7 +244,7 @@ class DataExchangeUtilsTest {
                     liters = 42.5,
                     amount = 11500.0,
                     syncId = "fuel-rt",
-                    trip = FuelTrip("Islamabad", "Lahore", 375.0, "M-2 Motorway"),
+                    trip = FuelTrip("Islamabad", "Lahore", 375.0, "M-2 Motorway", isRoundTrip = true),
                     isFullTank = false,
                     note = "Highway top-up"
                 )
@@ -275,7 +275,8 @@ class DataExchangeUtilsTest {
         assertEquals(1815000000000L, v.insuranceExpiry)
 
         val f = restored.fuelEntries!!.first()
-        assertEquals(FuelTrip("Islamabad", "Lahore", 375.0, "M-2 Motorway"), f.trip)
+        assertEquals(FuelTrip("Islamabad", "Lahore", 375.0, "M-2 Motorway", isRoundTrip = true), f.trip)
+        assertEquals(true, f.trip?.isRoundTrip)
         assertEquals(false, f.isFullTank)
         assertFalse(f.countsAsFullTank())
         assertEquals("Highway top-up", f.note)
@@ -304,5 +305,218 @@ class DataExchangeUtilsTest {
         assertTrue(alerts[0].isExpired)
         assertEquals("Fitness", alerts[1].label)
         assertFalse(alerts[1].isExpired)
+    }
+
+    @Test
+    fun splitSavedViaRestoresStopAndHighwayLabel() {
+        val both = com.example.awancoalledger.ui.screens.splitSavedVia("Kallar Kahar · M-2 Motorway")
+        assertEquals("Kallar Kahar", both.first)
+        assertEquals("M-2 Motorway", both.second)
+
+        val highwayOnly = com.example.awancoalledger.ui.screens.splitSavedVia("M-2 Motorway")
+        assertEquals("", highwayOnly.first)
+        assertEquals("M-2 Motorway", highwayOnly.second)
+
+        val gtRoadOnly = com.example.awancoalledger.ui.screens.splitSavedVia("GT Road (N-5)")
+        assertEquals("", gtRoadOnly.first)
+        assertEquals("GT Road (N-5)", gtRoadOnly.second)
+
+        val stopOnly = com.example.awancoalledger.ui.screens.splitSavedVia("Kallar Kahar")
+        assertEquals("Kallar Kahar", stopOnly.first)
+        assertEquals("", stopOnly.second)
+
+        val multiStopsWithHighway = com.example.awancoalledger.ui.screens.splitSavedVia("Chakwal · Kallar Kahar · M-2 Motorway")
+        assertEquals("Chakwal · Kallar Kahar", multiStopsWithHighway.first)
+        assertEquals("M-2 Motorway", multiStopsWithHighway.second)
+
+        val empty = com.example.awancoalledger.ui.screens.splitSavedVia(null)
+        assertEquals("", empty.first)
+        assertEquals("", empty.second)
+    }
+
+    @Test
+    fun roundTripFieldDefaultsSafelyWhenMissingInLegacyJson() {
+        val json = """
+            {
+              "fuelEntries": [
+                {
+                  "id": 1,
+                  "vehicleId": 1,
+                  "mileage": 150160.0,
+                  "liters": 40.0,
+                  "amount": 10000.0,
+                  "syncId": "fuel-legacy-trip",
+                  "trip": {
+                    "tripFrom": "Munara",
+                    "tripTo": "Islamabad",
+                    "tripKm": 160.1,
+                    "tripVia": "Kallar Kahar · M-2 Motorway"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val restored = DataExchangeUtils.deserializeBackup(json)!!
+        val trip = restored.fuelEntries!!.first().trip!!
+        assertEquals("Munara", trip.tripFrom)
+        assertEquals("Islamabad", trip.tripTo)
+        assertEquals(160.1, trip.tripKm, 0.001)
+        assertEquals("Kallar Kahar · M-2 Motorway", trip.tripVia)
+        assertNull(trip.isRoundTrip)
+    }
+
+    @Test
+    fun parseFlexibleNumberHandlesThousandsAndDecimalCommas() {
+        assertEquals(1250.0, com.example.awancoalledger.ui.screens.parseFlexibleNumber("1,250")!!, 0.001)
+        assertEquals(1250.5, com.example.awancoalledger.ui.screens.parseFlexibleNumber("1,250.50")!!, 0.001)
+        assertEquals(1250.5, com.example.awancoalledger.ui.screens.parseFlexibleNumber("1.250,50")!!, 0.001)
+        assertEquals(12.5, com.example.awancoalledger.ui.screens.parseFlexibleNumber("12,5")!!, 0.001)
+        assertEquals(1234567.0, com.example.awancoalledger.ui.screens.parseFlexibleNumber("1,234,567")!!, 0.001)
+        assertEquals(160.1, com.example.awancoalledger.ui.screens.parseFlexibleNumber("160.1")!!, 0.001)
+        assertNull(com.example.awancoalledger.ui.screens.parseFlexibleNumber(""))
+        assertNull(com.example.awancoalledger.ui.screens.parseFlexibleNumber("NaN"))
+        assertNull(com.example.awancoalledger.ui.screens.parseFlexibleNumber("Infinity"))
+    }
+
+    @Test
+    fun splitSavedViaKeepsCustomStopsContainingHighwayWords() {
+        val serviceArea = com.example.awancoalledger.ui.screens.splitSavedVia("M-2 Service Area")
+        assertEquals("M-2 Service Area", serviceArea.first)
+        assertEquals("", serviceArea.second)
+
+        val hotel = com.example.awancoalledger.ui.screens.splitSavedVia("Highway Hotel")
+        assertEquals("Highway Hotel", hotel.first)
+        assertEquals("", hotel.second)
+
+        val combined = com.example.awancoalledger.ui.screens.splitSavedVia("Kallar Kahar · M-2 Motorway")
+        assertEquals("Kallar Kahar", combined.first)
+        assertEquals("M-2 Motorway", combined.second)
+    }
+
+    @Test
+    fun isMotorwayCodeDetectsCodeAfterViaCity() {
+        assertTrue(com.example.awancoalledger.ui.screens.isMotorwayCode("M-2 Motorway"))
+        assertTrue(com.example.awancoalledger.ui.screens.isMotorwayCode("Kallar Kahar · M-2"))
+        assertFalse(com.example.awancoalledger.ui.screens.isMotorwayCode("GT Road (N-5)"))
+    }
+
+    @Test
+    fun documentExpiryAlertsUsesLocalCalendarDays() {
+        val cal = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 23, 15, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val now = cal.timeInMillis
+
+        val yesterdayLate = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 22, 23, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val tomorrowMorning = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 24, 8, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val vehicle = Vehicle(
+            name = "Test",
+            plateNumber = "ABC-1",
+            tokenTaxExpiry = yesterdayLate,
+            fitnessExpiry = tomorrowMorning,
+            routePermitExpiry = now
+        )
+        val alerts = vehicle.documentExpiryAlerts(now)
+        assertEquals(3, alerts.size)
+        assertEquals("Token tax", alerts[0].label)
+        assertEquals(-1, alerts[0].daysRemaining)
+        assertTrue(alerts[0].isExpired)
+        assertEquals("Route permit", alerts[1].label)
+        assertEquals(0, alerts[1].daysRemaining)
+        assertFalse(alerts[1].isExpired)
+        assertEquals("Fitness", alerts[2].label)
+        assertEquals(1, alerts[2].daysRemaining)
+    }
+
+    @Test
+    fun csvEscapeNeutralizesFormulaInjectionAndQuotesSpecialChars() {
+        assertEquals("'=SUM(A1:A2)", VehicleExportUtils.csvEscape("=SUM(A1:A2)"))
+        assertEquals("'+500 tip", VehicleExportUtils.csvEscape("+500 tip"))
+        assertEquals("'-200 discount", VehicleExportUtils.csvEscape("-200 discount"))
+        assertEquals("'@cmd", VehicleExportUtils.csvEscape("@cmd"))
+        assertEquals("\"hello, world\"", VehicleExportUtils.csvEscape("hello, world"))
+        assertEquals("\"a\"\"b\"", VehicleExportUtils.csvEscape("a\"b"))
+        assertEquals("normal note", VehicleExportUtils.csvEscape("normal note"))
+    }
+
+    @Test
+    fun sanitizeDecimalInputBlocksLettersAndNormalizesPastedNumbers() {
+        assertEquals("", com.example.awancoalledger.ui.screens.sanitizeDecimalInput("abcXYZ!@#"))
+        assertEquals("120000", com.example.awancoalledger.ui.screens.sanitizeDecimalInput("Rs. 120,000"))
+        assertEquals("1500.75", com.example.awancoalledger.ui.screens.sanitizeDecimalInput("Rs. 1,500.75"))
+        assertEquals("1250.50", com.example.awancoalledger.ui.screens.sanitizeDecimalInput("1,250.50 km"))
+        assertEquals("1250.50", com.example.awancoalledger.ui.screens.sanitizeDecimalInput("1.250,50"))
+        assertEquals("12.5", com.example.awancoalledger.ui.screens.sanitizeDecimalInput("12,5"))
+        assertEquals("12.53", com.example.awancoalledger.ui.screens.sanitizeDecimalInput("12..5.3"))
+        assertEquals("500", com.example.awancoalledger.ui.screens.sanitizeDecimalInput("-500"))
+    }
+
+    @Test
+    fun decimalThousandsVisualTransformationFormatsAndMapsOffsets() {
+        val transform = com.example.awancoalledger.ui.screens.DecimalThousandsVisualTransformation()
+
+        val intResult = transform.filter(androidx.compose.ui.text.AnnotatedString("120000"))
+        assertEquals("120,000", intResult.text.text)
+        assertEquals(0, intResult.offsetMapping.originalToTransformed(0))
+        assertEquals(2, intResult.offsetMapping.originalToTransformed(2))
+        assertEquals(4, intResult.offsetMapping.originalToTransformed(3))
+        assertEquals(7, intResult.offsetMapping.originalToTransformed(6))
+        assertEquals(0, intResult.offsetMapping.transformedToOriginal(0))
+        assertEquals(3, intResult.offsetMapping.transformedToOriginal(3))
+        assertEquals(3, intResult.offsetMapping.transformedToOriginal(4))
+        assertEquals(6, intResult.offsetMapping.transformedToOriginal(7))
+
+        val decResult = transform.filter(androidx.compose.ui.text.AnnotatedString("1250.50"))
+        assertEquals("1,250.50", decResult.text.text)
+        assertEquals(8, decResult.offsetMapping.originalToTransformed(7))
+        assertEquals(7, decResult.offsetMapping.transformedToOriginal(8))
+
+        val trailingDot = transform.filter(androidx.compose.ui.text.AnnotatedString("1000."))
+        assertEquals("1,000.", trailingDot.text.text)
+    }
+
+    @Test
+    fun dropsOrphanedForeignKeyChildrenDuringRestore() {
+        val json = """
+            {
+              "parties": [
+                { "id": 1, "name": "Buyer A", "phone": "", "address": "", "type": "BUYER", "syncId": "p1", "lastUpdated": 1, "isDeleted": false }
+              ],
+              "entries": [
+                { "id": 1, "partyId": 1, "date": 1, "syncId": "e1", "lastUpdated": 1, "isDeleted": false },
+                { "id": 2, "partyId": 99, "date": 1, "syncId": "e2", "lastUpdated": 1, "isDeleted": false }
+              ],
+              "payments": [
+                { "id": 1, "partyId": 1, "date": 1, "amount": 100.0, "type": "THEY_PAID", "syncId": "pay1", "lastUpdated": 1, "isDeleted": false },
+                { "id": 2, "partyId": 99, "date": 1, "amount": 50.0, "type": "THEY_PAID", "syncId": "pay2", "lastUpdated": 1, "isDeleted": false }
+              ],
+              "reminderLists": [
+                { "id": 1, "name": "Work", "color": 0, "iconName": "", "order": 0, "isDefault": true, "syncId": "rl1", "lastUpdated": 1, "isDeleted": false }
+              ],
+              "reminders": [
+                { "id": 1, "listId": 1, "title": "Valid", "syncId": "r1", "lastUpdated": 1, "isDeleted": false },
+                { "id": 2, "listId": 99, "title": "Orphan", "syncId": "r2", "lastUpdated": 1, "isDeleted": false }
+              ],
+              "stocks": [],
+              "stockEntries": [
+                { "id": 1, "stockId": 1, "weight": 0.5, "warehouse": "Initial Stock", "date": 1, "note": "", "syncId": "se1", "lastUpdated": 1, "isDeleted": false }
+              ]
+            }
+        """.trimIndent()
+
+        val restored = DataExchangeUtils.deserializeBackup(json)!!
+        assertEquals(1, restored.entries!!.size)
+        assertEquals(1, restored.payments!!.size)
+        assertEquals(1, restored.reminders!!.size)
+        assertEquals(0, restored.stockEntries!!.size)
     }
 }

@@ -42,6 +42,7 @@ fun IOSDatePickerSheet(
         val sdf = SimpleDateFormat("MMMM", Locale.getDefault())
         (0..11).map { 
             val cal = Calendar.getInstance()
+            cal.set(Calendar.DAY_OF_MONTH, 1)
             cal.set(Calendar.MONTH, it)
             sdf.format(cal.time)
         }
@@ -49,11 +50,16 @@ fun IOSDatePickerSheet(
     
     val maxDays = remember(selectedMonth, selectedYear) {
         val cal = Calendar.getInstance()
+        cal.set(Calendar.DAY_OF_MONTH, 1)
         cal.set(Calendar.YEAR, selectedYear)
         cal.set(Calendar.MONTH, selectedMonth)
         cal.getActualMaximum(Calendar.DAY_OF_MONTH)
     }
     val days = (1..maxDays).map { it.toString() }
+
+    LaunchedEffect(maxDays) {
+        if (selectedDay > maxDays) selectedDay = maxDays
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -72,8 +78,12 @@ fun IOSDatePickerSheet(
                 }
                 Text("Date", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
                 TextButton(onClick = {
-                    val result = Calendar.getInstance()
-                    result.set(selectedYear, selectedMonth, selectedDay.coerceAtMost(maxDays))
+                    val result = Calendar.getInstance().apply {
+                        clear()
+                        set(Calendar.YEAR, selectedYear)
+                        set(Calendar.MONTH, selectedMonth)
+                        set(Calendar.DAY_OF_MONTH, selectedDay.coerceAtMost(maxDays))
+                    }
                     onDateSelected(result.timeInMillis)
                 }) {
                     Text("Done", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 17.sp)

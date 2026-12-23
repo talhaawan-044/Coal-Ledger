@@ -61,8 +61,26 @@ data class VehicleDocumentAlert(
     val isExpired: Boolean get() = daysRemaining < 0
 }
 
+private fun startOfLocalDay(millis: Long): Long =
+    Calendar.getInstance().apply {
+        timeInMillis = millis
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+private fun endOfLocalDay(millis: Long): Long =
+    Calendar.getInstance().apply {
+        timeInMillis = millis
+        set(Calendar.HOUR_OF_DAY, 23)
+        set(Calendar.MINUTE, 59)
+        set(Calendar.SECOND, 59)
+        set(Calendar.MILLISECOND, 999)
+    }.timeInMillis
+
 fun Vehicle.documentExpiryAlerts(nowMillis: Long = System.currentTimeMillis()): List<VehicleDocumentAlert> {
-    val dayMs = 86_400_000L
+    val todayStart = startOfLocalDay(nowMillis)
     val docs = listOf(
         "Token tax" to tokenTaxExpiry,
         "Fitness" to fitnessExpiry,
@@ -71,7 +89,8 @@ fun Vehicle.documentExpiryAlerts(nowMillis: Long = System.currentTimeMillis()): 
     )
     return docs.mapNotNull { (label, expiry) ->
         if (expiry == null || expiry <= 0L) return@mapNotNull null
-        val days = ((expiry - nowMillis) / dayMs).toInt()
+        val expiryStart = startOfLocalDay(expiry)
+        val days = Math.round((expiryStart - todayStart) / 86_400_000.0).toInt()
         if (days <= 30) VehicleDocumentAlert(label, expiry, days) else null
     }.sortedBy { it.daysRemaining }
 }
@@ -121,7 +140,12 @@ class VehicleViewModel(
 
     private fun getStartTimeForFilter(filter: TimeFilter): Long {
         if (filter == TimeFilter.ALL_TIME) return 0L
-        val cal = Calendar.getInstance()
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
         when (filter) {
             TimeFilter.ONE_MONTH -> cal.add(Calendar.MONTH, -1)
             TimeFilter.THREE_MONTHS -> cal.add(Calendar.MONTH, -3)
@@ -130,6 +154,29 @@ class VehicleViewModel(
             else -> {}
         }
         return cal.timeInMillis
+    }
+
+    private fun getPeriodUpperBound(filter: TimeFilter): Long =
+        if (filter == TimeFilter.ALL_TIME) Long.MAX_VALUE
+        else endOfLocalDay(System.currentTimeMillis())
+
+    fun ensureVehicleSelectedForOilChange(oilChangeId: Int) {
+        if (_selectedVehicleId.value != null) return
+        viewModelScope.launch {
+            if (oilChangeId > 0) {
+                val match = repository.getAllMaintenanceEntriesList()
+                    .find { it.id == oilChangeId && !it.isDeleted }
+                if (match != null) {
+                    _selectedVehicleId.value = match.vehicleId
+                    return@launch
+                }
+            }
+            val vehicles = repository.getAllVehicles().firstOrNull().orEmpty()
+            val fallback = vehicles.find { it.isPrimary } ?: vehicles.firstOrNull()
+            if (fallback != null) {
+                _selectedVehicleId.value = fallback.id
+            }
+        }
     }
 
     val selectedVehicle: StateFlow<Vehicle?> = _selectedVehicleId.flatMapLatest { id ->
@@ -149,11 +196,11 @@ class VehicleViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val globalOilChangeInterval = settingsRepository.getSettingsFlow()
-        .map { settingsRepository.getOilChangeInterval().toDouble() }
+        .map { settingsRepository.getOilChangeInterval().takeIf { v -> v > 0 }?.toDouble() ?: 3000.0 }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 3000.0)
 
     val isCustomOilInterval: StateFlow<Boolean> = selectedVehicle.map { vehicle ->
-        (vehicle?.oilChangeIntervalKm ?: 0.0) > 0.0
+        vehicle?.oilChangeIntervalKm?.let { it.isFinite() && it > 0.0 } == true
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val oilChangeInterval: StateFlow<Double> = combine(selectedVehicle, globalOilChangeInterval) { vehicle, fallback ->
@@ -161,11 +208,11 @@ class VehicleViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 3000.0)
 
     val lastOilChangeMileage = allMaintenanceEntries.map { entries ->
-        entries.filter { it.type == "OIL_CHANGE" }.maxByOrNull { it.mileage }?.mileage
+        entries.filter { it.type == "OIL_CHANGE" && it.mileage > 0 }.maxByOrNull { it.mileage }?.mileage
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val nextOilChangeMileage = kotlinx.coroutines.flow.combine(lastOilChangeMileage, oilChangeInterval) { mileage, interval ->
-        if (mileage != null && interval > 0) mileage + interval else 0.0
+        if (mileage != null && mileage > 0 && interval > 0) mileage + interval else 0.0
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
 
     val currentVehicleMileage = selectedVehicle.map { vehicle ->
@@ -179,12 +226,14 @@ class VehicleViewModel(
     private val periodStart = selectedTimeFilter.map(::getStartTimeForFilter)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), getStartTimeForFilter(selectedTimeFilter.value))
 
-    val periodFuelEntries = combine(allFuelEntries, periodStart) { entries, start ->
-        entries.filter { it.date >= start }
+    val periodFuelEntries = combine(allFuelEntries, selectedTimeFilter, periodStart) { entries, filter, start ->
+        val end = getPeriodUpperBound(filter)
+        entries.filter { it.date in start..end }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val periodMaintenanceEntries = combine(allMaintenanceEntries, periodStart) { entries, start ->
-        entries.filter { it.date >= start }
+    val periodMaintenanceEntries = combine(allMaintenanceEntries, selectedTimeFilter, periodStart) { entries, filter, start ->
+        val end = getPeriodUpperBound(filter)
+        entries.filter { it.date in start..end }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val periodFuelLiters: StateFlow<Double> = periodFuelEntries.map { entries ->
@@ -216,12 +265,17 @@ class VehicleViewModel(
         periodStart
     ) { fuel, maint, filter, start ->
         if (filter == TimeFilter.ALL_TIME || start <= 0L) return@combine null
-        val prevCal = Calendar.getInstance().apply { timeInMillis = start }
+        val prevCal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
         when (filter) {
-            TimeFilter.ONE_MONTH -> prevCal.add(Calendar.MONTH, -1)
-            TimeFilter.THREE_MONTHS -> prevCal.add(Calendar.MONTH, -3)
-            TimeFilter.SIX_MONTHS -> prevCal.add(Calendar.MONTH, -6)
-            TimeFilter.ONE_YEAR -> prevCal.add(Calendar.YEAR, -1)
+            TimeFilter.ONE_MONTH -> prevCal.add(Calendar.MONTH, -2)
+            TimeFilter.THREE_MONTHS -> prevCal.add(Calendar.MONTH, -6)
+            TimeFilter.SIX_MONTHS -> prevCal.add(Calendar.MONTH, -12)
+            TimeFilter.ONE_YEAR -> prevCal.add(Calendar.YEAR, -2)
             TimeFilter.ALL_TIME -> return@combine null
         }
         val prevStart = prevCal.timeInMillis
@@ -244,12 +298,26 @@ class VehicleViewModel(
     val fleetAllMaintenanceEntries: StateFlow<List<MaintenanceEntry>> = repository.getAllMaintenanceEntries()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val fleetPeriodFuelEntries: StateFlow<List<FuelEntry>> = combine(fleetAllFuelEntries, periodStart) { entries, start ->
-        entries.filter { it.date >= start }
+    val fleetPeriodFuelEntries: StateFlow<List<FuelEntry>> = combine(
+        fleetAllFuelEntries,
+        allVehicles,
+        selectedTimeFilter,
+        periodStart
+    ) { entries, vehicles, filter, start ->
+        val activeIds = vehicles.map { it.id }.toSet()
+        val end = getPeriodUpperBound(filter)
+        entries.filter { it.vehicleId in activeIds && it.date in start..end }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val fleetPeriodMaintenanceEntries: StateFlow<List<MaintenanceEntry>> = combine(fleetAllMaintenanceEntries, periodStart) { entries, start ->
-        entries.filter { it.date >= start }
+    val fleetPeriodMaintenanceEntries: StateFlow<List<MaintenanceEntry>> = combine(
+        fleetAllMaintenanceEntries,
+        allVehicles,
+        selectedTimeFilter,
+        periodStart
+    ) { entries, vehicles, filter, start ->
+        val activeIds = vehicles.map { it.id }.toSet()
+        val end = getPeriodUpperBound(filter)
+        entries.filter { it.vehicleId in activeIds && it.date in start..end }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private fun computeFullTankPoints(sorted: List<FuelEntry>): List<EfficiencyPoint> {
@@ -322,15 +390,23 @@ class VehicleViewModel(
         filtered: List<FuelEntry>,
         start: Long
     ): List<FuelEntry> {
-        val sortedFiltered = filtered.filter { it.mileage > 0 }.sortedBy { it.mileage }
+        val sortedFiltered = filtered
+            .filter { it.mileage > 0 }
+            .sortedWith(compareBy({ it.mileage }, { it.date }, { it.id }))
         if (sortedFiltered.isEmpty()) return emptyList()
-        val anchor = if (start > 0L) {
-            all.filter { it.mileage > 0 && it.date < start && it.mileage < sortedFiltered.first().mileage && it.countsAsFullTank() }
-                .maxByOrNull { it.mileage }
-                ?: all.filter { it.mileage > 0 && it.date < start && it.mileage < sortedFiltered.first().mileage }
-                    .maxByOrNull { it.mileage }
-        } else null
-        return if (anchor != null) listOf(anchor) + sortedFiltered else sortedFiltered
+        if (start <= 0L) return sortedFiltered
+        val firstMileage = sortedFiltered.first().mileage
+        val prePeriod = all.filter { it.mileage > 0 && it.date < start && it.mileage < firstMileage }
+        val anchor = prePeriod
+            .filter { it.countsAsFullTank() }
+            .maxWithOrNull(compareBy({ it.mileage }, { it.date }, { it.id }))
+            ?: prePeriod.maxWithOrNull(compareBy({ it.mileage }, { it.date }, { it.id }))
+            ?: return sortedFiltered
+        val prePeriodPartials = prePeriod
+            .filter { !it.countsAsFullTank() && it.id != anchor.id && it.mileage >= anchor.mileage }
+            .sortedWith(compareBy({ it.mileage }, { it.date }, { it.id }))
+        return (listOf(anchor) + prePeriodPartials + sortedFiltered)
+            .sortedWith(compareBy({ it.mileage }, { it.date }, { it.id }))
     }
 
     val fuelEfficiencyPoints: StateFlow<List<EfficiencyPoint>> = combine(allFuelEntries, periodFuelEntries, periodStart) { all, filtered, start ->
@@ -347,16 +423,27 @@ class VehicleViewModel(
         allVehicles,
         fleetAllFuelEntries,
         fleetAllMaintenanceEntries,
+        selectedTimeFilter,
         periodStart,
         globalOilChangeInterval
-    ) { vehicles, allFuel, allMaint, start, globalInterval ->
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val vehicles = values[0] as List<Vehicle>
+        @Suppress("UNCHECKED_CAST")
+        val allFuel = values[1] as List<FuelEntry>
+        @Suppress("UNCHECKED_CAST")
+        val allMaint = values[2] as List<MaintenanceEntry>
+        val filter = values[3] as TimeFilter
+        val start = values[4] as Long
+        val globalInterval = values[5] as Double
+        val end = getPeriodUpperBound(filter)
         val fuelByVehicle = allFuel.groupBy { it.vehicleId }
         val maintByVehicle = allMaint.groupBy { it.vehicleId }
         vehicles.map { v ->
             val vAllFuel = fuelByVehicle[v.id].orEmpty()
-            val vPeriodFuel = vAllFuel.filter { it.date >= start }
+            val vPeriodFuel = vAllFuel.filter { it.date in start..end }
             val vAllMaint = maintByVehicle[v.id].orEmpty()
-            val vPeriodMaint = vAllMaint.filter { it.date >= start }
+            val vPeriodMaint = vAllMaint.filter { it.date in start..end }
 
             val fuelCost = vPeriodFuel.sumOf { it.amount }
             val maintCost = vPeriodMaint.sumOf { it.cost }
@@ -369,8 +456,8 @@ class VehicleViewModel(
             val costPerKm = if (distance > 0) totalCost / distance else 0.0
 
             val interval = v.oilChangeIntervalKm?.takeIf { it.isFinite() && it > 0.0 } ?: globalInterval
-            val lastOil = vAllMaint.filter { it.type == MaintenanceCategory.OIL_CHANGE }.maxByOrNull { it.mileage }?.mileage
-            val hasSchedule = lastOil != null && interval > 0.0
+            val lastOil = vAllMaint.filter { it.type == MaintenanceCategory.OIL_CHANGE && it.mileage > 0 }.maxByOrNull { it.mileage }?.mileage
+            val hasSchedule = lastOil != null && lastOil > 0 && interval > 0.0
             val remaining = if (hasSchedule) (lastOil + interval) - v.currentMileage else 0.0
 
             VehicleFleetSummary(
@@ -503,6 +590,7 @@ class VehicleViewModel(
     ) {
         val vId = _selectedVehicleId.value ?: return
         viewModelScope.launch {
+            val vehicle = repository.getVehicleById(vId)?.takeUnless { it.isDeleted } ?: return@launch
             val entry = FuelEntry(
                 vehicleId = vId,
                 mileage = mileage,
@@ -516,12 +604,10 @@ class VehicleViewModel(
             repository.insertFuelEntry(entry)
             syncManager.uploadFuelEntry(entry)
 
-            repository.getVehicleById(entry.vehicleId)?.takeUnless { it.isDeleted }?.let { v ->
-                if (mileage > v.currentMileage) {
-                    val updated = v.copy(currentMileage = mileage, lastUpdated = System.currentTimeMillis())
-                    repository.insertVehicle(updated)
-                    syncManager.uploadVehicle(updated)
-                }
+            if (mileage > vehicle.currentMileage) {
+                val updated = vehicle.copy(currentMileage = mileage, lastUpdated = System.currentTimeMillis())
+                repository.insertVehicle(updated)
+                syncManager.uploadVehicle(updated)
             }
         }
     }
@@ -563,6 +649,7 @@ class VehicleViewModel(
     ) {
         val vId = _selectedVehicleId.value ?: return
         viewModelScope.launch {
+            val vehicle = repository.getVehicleById(vId)?.takeUnless { it.isDeleted } ?: return@launch
             val entry = MaintenanceEntry(
                 vehicleId = vId,
                 mileage = mileage,
@@ -575,12 +662,10 @@ class VehicleViewModel(
             repository.insertMaintenanceEntry(entry)
             syncManager.uploadMaintenanceEntry(entry)
 
-            repository.getVehicleById(entry.vehicleId)?.takeUnless { it.isDeleted }?.let { v ->
-                if (mileage > v.currentMileage) {
-                    val updated = v.copy(currentMileage = mileage, lastUpdated = System.currentTimeMillis())
-                    repository.insertVehicle(updated)
-                    syncManager.uploadVehicle(updated)
-                }
+            if (mileage > vehicle.currentMileage) {
+                val updated = vehicle.copy(currentMileage = mileage, lastUpdated = System.currentTimeMillis())
+                repository.insertVehicle(updated)
+                syncManager.uploadVehicle(updated)
             }
         }
     }
@@ -630,7 +715,7 @@ class VehicleViewModel(
         val maxMaint = maintEntries.maxOfOrNull { it.mileage } ?: 0.0
         val highestEntryMileage = maxOf(maxFuel, maxMaint)
 
-        repository.getVehicleById(vehicleId)?.let { vehicle ->
+        repository.getVehicleById(vehicleId)?.takeUnless { it.isDeleted }?.let { vehicle ->
             if (highestEntryMileage > 0 && highestEntryMileage < vehicle.currentMileage) {
                 val updated = vehicle.copy(currentMileage = highestEntryMileage, lastUpdated = System.currentTimeMillis())
                 repository.insertVehicle(updated)
@@ -645,10 +730,10 @@ class VehicleViewModel(
     
     val recentAvgKmPerLiter = allFuelEntries.map { entries ->
         val withOdometer = entries.filter { it.mileage > 0 }
-        val recentFull = withOdometer.filter { it.countsAsFullTank() }.sortedByDescending { it.mileage }
+        val recentFull = withOdometer.filter { it.countsAsFullTank() }.sortedWith(compareByDescending<FuelEntry> { it.mileage }.thenByDescending { it.date }.thenByDescending { it.id })
         if (recentFull.size < 2) return@map 0.0
         val cutoffMileage = recentFull.take(4).last().mileage
-        val window = withOdometer.filter { it.mileage >= cutoffMileage }.sortedBy { it.mileage }
+        val window = withOdometer.filter { it.mileage >= cutoffMileage }.sortedWith(compareBy({ it.mileage }, { it.date }, { it.id }))
         computeAvgKmPerLiter(window)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
 }

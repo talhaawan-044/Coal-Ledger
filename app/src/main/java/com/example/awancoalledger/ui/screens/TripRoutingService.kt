@@ -41,7 +41,7 @@ internal data class RouteEstimate(
 
 internal fun isMotorwayCode(code: String): Boolean {
     val clean = code.trim().uppercase(Locale.US)
-    return Regex("^M[- ]?\\d+").containsMatchIn(clean)
+    return Regex("(^|[·,;\\s(])M[- ]?\\d+(\\b|$)").containsMatchIn(clean)
 }
 
 internal fun friendlyHighwayName(rawCode: String, fallbackSummary: String = ""): String {

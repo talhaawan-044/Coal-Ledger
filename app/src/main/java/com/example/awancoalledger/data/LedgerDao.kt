@@ -197,13 +197,13 @@ interface LedgerDao {
     @Query("SELECT * FROM reminder_lists WHERE isDeleted = 0")
     suspend fun getAllReminderListsList(): List<ReminderList>
 
-    @Query("SELECT * FROM reminders WHERE isDeleted = 0")
+    @Query("SELECT * FROM reminders WHERE isDeleted = 0 AND listId IN (SELECT id FROM reminder_lists WHERE isDeleted = 0)")
     suspend fun getAllRemindersList(): List<Reminder>
 
     @Query("SELECT * FROM stocks WHERE isDeleted = 0")
     suspend fun getAllStocksList(): List<Stock>
 
-    @Query("SELECT * FROM stock_entries WHERE isDeleted = 0")
+    @Query("SELECT * FROM stock_entries WHERE isDeleted = 0 AND stockId IN (SELECT id FROM stocks WHERE isDeleted = 0)")
     suspend fun getAllStockEntriesList(): List<StockEntry>
 
     @Query("SELECT * FROM notes WHERE isDeleted = 0")

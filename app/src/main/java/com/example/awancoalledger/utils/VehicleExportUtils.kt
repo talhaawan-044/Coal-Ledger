@@ -31,18 +31,41 @@ data class VehicleReportRow(
     val tripKm: Double?,
     val details: String,
     val note: String? = null,
-    val tripVia: String? = null
+    val tripVia: String? = null,
+    val vehicleId: Int = 0,
+    val isRoundTrip: Boolean = false
 )
 
 object VehicleExportUtils {
 
-    private fun csvEscape(raw: String): String {
+    internal fun csvEscape(raw: String): String {
         val cleaned = raw.replace("\r", " ").replace("\n", " ")
-        return if (cleaned.contains(',') || cleaned.contains('"')) {
-            "\"${cleaned.replace("\"", "\"\"")}\""
+        val neutralized = if (cleaned.isNotEmpty() && cleaned[0] in charArrayOf('=', '+', '-', '@', '\t')) {
+            "'$cleaned"
         } else {
             cleaned
         }
+        return if (neutralized.contains(',') || neutralized.contains('"') || neutralized.contains('\t')) {
+            "\"${neutralized.replace("\"", "\"\"")}\""
+        } else {
+            neutralized
+        }
+    }
+
+    internal fun trimToWidth(text: String, paint: Paint, maxWidth: Float): String {
+        if (text.isEmpty() || paint.measureText(text) <= maxWidth) return text
+        val ellipsis = "…"
+        var end = text.length
+        while (end > 0) {
+            if (Character.isLowSurrogate(text[end - 1]) && end >= 2) {
+                end -= 2
+            } else {
+                end -= 1
+            }
+            val candidate = text.substring(0, end) + ellipsis
+            if (paint.measureText(candidate) <= maxWidth) return candidate
+        }
+        return ellipsis
     }
 
     fun buildRows(
@@ -67,7 +90,9 @@ object VehicleExportUtils {
                 tripKm = f.trip?.tripKm,
                 details = if (f.countsAsFullTank()) "Full tank" else "Partial fill",
                 note = f.note?.trim()?.takeIf { it.isNotEmpty() },
-                tripVia = f.trip?.tripVia?.trim()?.takeIf { it.isNotEmpty() }
+                tripVia = f.trip?.tripVia?.trim()?.takeIf { it.isNotEmpty() },
+                vehicleId = f.vehicleId,
+                isRoundTrip = f.trip?.isRoundTrip == true
             )
         }
         val maintRows = maintenanceEntries.map { m ->
@@ -85,7 +110,8 @@ object VehicleExportUtils {
                 tripTo = null,
                 tripKm = null,
                 details = m.description,
-                note = m.note?.trim()?.takeIf { it.isNotEmpty() }
+                note = m.note?.trim()?.takeIf { it.isNotEmpty() },
+                vehicleId = m.vehicleId
             )
         }
         return (fuelRows + maintRows).sortedByDescending { it.date }
@@ -107,11 +133,13 @@ object VehicleExportUtils {
 
         val sb = StringBuilder()
         sb.appendLine("Report,${csvEscape(reportLabel)},Period,${csvEscape(periodLabel)}")
-        sb.appendLine("Date,Vehicle,Plate,Type,Odometer (km),Liters,Full Tank,Amount (Rs.),Trip From,Trip To,Trip Via,Trip Distance (km),Details,Note")
+        sb.appendLine("Date,Vehicle,Plate,Type,Odometer (km),Liters,Full Tank,Amount (Rs.),Trip From,Trip To,Trip Via,Trip Type,Trip Distance (km),Details,Note")
         rows.forEach { row ->
             val dateStr = dateFormat.format(Date(row.date))
             val litersStr = row.liters?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
             val fullStr = row.isFullTank?.let { if (it) "Yes" else "No" }.orEmpty()
+            val hasTrip = !row.tripFrom.isNullOrBlank() && !row.tripTo.isNullOrBlank()
+            val tripTypeStr = if (hasTrip) { if (row.isRoundTrip) "Round trip" else "One-way" } else ""
             val tripKmStr = row.tripKm?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
             val line = listOf(
                 dateStr,
@@ -125,6 +153,7 @@ object VehicleExportUtils {
                 csvEscape(row.tripFrom.orEmpty()),
                 csvEscape(row.tripTo.orEmpty()),
                 csvEscape(row.tripVia.orEmpty()),
+                tripTypeStr,
                 tripKmStr,
                 csvEscape(row.details),
                 csvEscape(row.note.orEmpty())
@@ -135,7 +164,7 @@ object VehicleExportUtils {
         val totalAmount = rows.sumOf { it.amount }
         val totalLiters = rows.sumOf { it.liters ?: 0.0 }
         sb.appendLine()
-        sb.appendLine(",,,,Total,${String.format(Locale.US, "%.2f", totalLiters)},,${String.format(Locale.US, "%.2f", totalAmount)},,,,,,")
+        sb.appendLine(",,,,Total,${String.format(Locale.US, "%.2f", totalLiters)},,${String.format(Locale.US, "%.2f", totalAmount)},,,,,,,")
 
         file.writeText(sb.toString())
         shareReportFile(context, file, "text/csv", "$reportLabel ($periodLabel)")
@@ -178,11 +207,17 @@ object VehicleExportUtils {
             paint.color = colorNavy
             canvas.drawRect(0f, 0f, pageWidth.toFloat(), headerHeight, paint)
 
+            val generatedText = "Generated ${dateFormat.format(Date())}"
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+            paint.textSize = 9.5f
+            val dateWidth = paint.measureText(generatedText)
+            val maxTitleWidth = pageWidth - margin * 2 - dateWidth - 16f
+
             paint.textAlign = Paint.Align.LEFT
             paint.color = Color.WHITE
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             paint.textSize = if (isFirstPage) 20f else 14f
-            canvas.drawText(reportLabel, margin, if (isFirstPage) 42f else 36f, paint)
+            canvas.drawText(trimToWidth(reportLabel, paint, maxTitleWidth), margin, if (isFirstPage) 42f else 36f, paint)
 
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
             paint.color = 0xFFCBD9EB.toInt()
@@ -197,7 +232,7 @@ object VehicleExportUtils {
             paint.textAlign = Paint.Align.RIGHT
             paint.color = 0xFFCBD9EB.toInt()
             paint.textSize = 9.5f
-            canvas.drawText("Generated ${dateFormat.format(Date())}", pageWidth - margin, if (isFirstPage) 42f else 36f, paint)
+            canvas.drawText(generatedText, pageWidth - margin, if (isFirstPage) 42f else 36f, paint)
             if (isFirstPage) {
                 paint.color = Color.WHITE
                 paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -251,90 +286,96 @@ object VehicleExportUtils {
             return y + 32f
         }
 
-        fun trimText(text: String, maxChars: Int): String =
-            if (text.length <= maxChars) text else text.take(maxChars - 1) + "…"
-
-        var y = drawHeader(isFirstPage = true)
-        val multiVehicle = rows.map { it.plateNumber }.distinct().size > 1
-
-        rows.forEach { row ->
-            val subParts = mutableListOf<String>()
-            if (multiVehicle && row.vehicleName.isNotBlank()) subParts.add("${row.vehicleName} (${row.plateNumber})")
-            if (row.liters != null) subParts.add("%,.1f L".format(row.liters))
-            if (!row.tripFrom.isNullOrBlank() && !row.tripTo.isNullOrBlank()) {
-                val viaSuffix = row.tripVia?.takeIf { it.isNotBlank() }?.let { " (via $it)" }.orEmpty()
-                subParts.add("${row.tripFrom} → ${row.tripTo}$viaSuffix")
-            }
-            if (row.details.isNotBlank() && row.entryType != "Fuel") subParts.add(row.details)
-            else if (row.entryType == "Fuel" && row.isFullTank == false) subParts.add("Partial fill")
-            row.note?.let { subParts.add(it) }
-            val subLine = trimText(subParts.joinToString(" · "), 64)
-            val rowHeight = if (subLine.isNotEmpty()) 36f else 24f
-
-            if (y + rowHeight > pageHeight - 44f) {
-                // Footer before page break
-                paint.textAlign = Paint.Align.CENTER
-                paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-                paint.textSize = 8.5f
-                paint.color = colorSlate400
-                canvas.drawText("Page $pageNum", pageWidth / 2f, pageHeight - 20f, paint)
-                pdfDocument.finishPage(page)
-
-                pageNum++
-                page = pdfDocument.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
-                canvas = page.canvas
-                y = drawHeader(isFirstPage = false)
-            }
-
-            paint.textAlign = Paint.Align.LEFT
-            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-            paint.textSize = 9f
-            paint.color = colorSlate600
-            canvas.drawText(dateFormat.format(Date(row.date)), margin + 8f, y + 12f, paint)
-
-            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            paint.textSize = 9.5f
-            paint.color = colorSlate900
-            canvas.drawText(trimText(row.entryType, 28), margin + 84f, y + 12f, paint)
-
-            if (subLine.isNotEmpty()) {
-                paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-                paint.textSize = 8f
-                paint.color = colorSlate400
-                canvas.drawText(subLine, margin + 84f, y + 25f, paint)
-            }
-
-            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-            paint.textSize = 9f
-            paint.color = colorSlate600
-            canvas.drawText("%,.0f km".format(row.odometerKm), margin + 350f, y + 12f, paint)
-
-            paint.textAlign = Paint.Align.RIGHT
-            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            paint.textSize = 9.5f
-            paint.color = if (row.entryType == "Fuel") colorBlue else colorSlate900
-            canvas.drawText("%,.2f".format(row.amount), pageWidth - margin - 8f, y + 12f, paint)
-
-            paint.color = colorBorder
-            canvas.drawLine(margin, y + rowHeight - 2f, pageWidth - margin, y + rowHeight - 2f, paint)
-            y += rowHeight
-        }
-
-        // Page footer
-        paint.textAlign = Paint.Align.CENTER
-        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-        paint.textSize = 8.5f
-        paint.color = colorSlate400
-        canvas.drawText("Page $pageNum", pageWidth / 2f, pageHeight - 20f, paint)
-        pdfDocument.finishPage(page)
-
         val safeName = reportLabel.trim()
             .replace(Regex("[^A-Za-z0-9]+"), "_")
             .trim('_')
             .ifEmpty { "Vehicle" }
         val file = File(context.cacheDir, "${safeName}_report_$fileDate.pdf")
-        FileOutputStream(file).use { pdfDocument.writeTo(it) }
-        pdfDocument.close()
+        try {
+            var y = drawHeader(isFirstPage = true)
+            val multiVehicle = rows.map { it.vehicleId }.distinct().size > 1
+            val detailsColWidth = (margin + 350f) - (margin + 84f) - 10f
+
+            rows.forEach { row ->
+                val subParts = mutableListOf<String>()
+                if (multiVehicle && row.vehicleName.isNotBlank()) {
+                    val vLabel = if (row.plateNumber.isNotBlank()) "${row.vehicleName} (${row.plateNumber})" else row.vehicleName
+                    subParts.add(vLabel)
+                }
+                if (row.liters != null) subParts.add("%,.1f L".format(row.liters))
+                if (!row.tripFrom.isNullOrBlank() && !row.tripTo.isNullOrBlank()) {
+                    val viaSuffix = row.tripVia?.takeIf { it.isNotBlank() }?.let { " (via $it)" }.orEmpty()
+                    val rtSuffix = if (row.isRoundTrip) " · round trip" else ""
+                    val distSuffix = row.tripKm?.takeIf { it > 0 }?.let { " · %,.1f km".format(it) }.orEmpty()
+                    subParts.add("${row.tripFrom} → ${row.tripTo}$viaSuffix$distSuffix$rtSuffix")
+                }
+                if (row.details.isNotBlank() && row.entryType != "Fuel") subParts.add(row.details)
+                else if (row.entryType == "Fuel" && row.isFullTank == false) subParts.add("Partial fill")
+                row.note?.let { subParts.add(it) }
+                paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+                paint.textSize = 8f
+                val subLine = trimToWidth(subParts.joinToString(" · "), paint, detailsColWidth)
+                val rowHeight = if (subLine.isNotEmpty()) 36f else 24f
+
+                if (y + rowHeight > pageHeight - 44f) {
+                    paint.textAlign = Paint.Align.CENTER
+                    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+                    paint.textSize = 8.5f
+                    paint.color = colorSlate400
+                    canvas.drawText("Page $pageNum", pageWidth / 2f, pageHeight - 20f, paint)
+                    pdfDocument.finishPage(page)
+
+                    pageNum++
+                    page = pdfDocument.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
+                    canvas = page.canvas
+                    y = drawHeader(isFirstPage = false)
+                }
+
+                paint.textAlign = Paint.Align.LEFT
+                paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+                paint.textSize = 9f
+                paint.color = colorSlate600
+                canvas.drawText(dateFormat.format(Date(row.date)), margin + 8f, y + 12f, paint)
+
+                paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                paint.textSize = 9.5f
+                paint.color = colorSlate900
+                canvas.drawText(trimToWidth(row.entryType, paint, detailsColWidth), margin + 84f, y + 12f, paint)
+
+                if (subLine.isNotEmpty()) {
+                    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+                    paint.textSize = 8f
+                    paint.color = colorSlate400
+                    canvas.drawText(subLine, margin + 84f, y + 25f, paint)
+                }
+
+                paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+                paint.textSize = 9f
+                paint.color = colorSlate600
+                canvas.drawText("%,.0f km".format(row.odometerKm), margin + 350f, y + 12f, paint)
+
+                paint.textAlign = Paint.Align.RIGHT
+                paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                paint.textSize = 9.5f
+                paint.color = if (row.entryType == "Fuel") colorBlue else colorSlate900
+                canvas.drawText("%,.2f".format(row.amount), pageWidth - margin - 8f, y + 12f, paint)
+
+                paint.color = colorBorder
+                canvas.drawLine(margin, y + rowHeight - 2f, pageWidth - margin, y + rowHeight - 2f, paint)
+                y += rowHeight
+            }
+
+            paint.textAlign = Paint.Align.CENTER
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+            paint.textSize = 8.5f
+            paint.color = colorSlate400
+            canvas.drawText("Page $pageNum", pageWidth / 2f, pageHeight - 20f, paint)
+            pdfDocument.finishPage(page)
+
+            FileOutputStream(file).use { pdfDocument.writeTo(it) }
+        } finally {
+            pdfDocument.close()
+        }
 
         shareReportFile(context, file, "application/pdf", "$reportLabel ($periodLabel)")
     }

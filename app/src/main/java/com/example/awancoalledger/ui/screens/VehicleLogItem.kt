@@ -59,10 +59,15 @@ internal fun CurrentOilCycleLogItem(
     isOverdue: Boolean,
     onClick: () -> Unit
 ) {
-    val bgColor = if (isOverdue) iOSRed else iOSGreen
-    val fgColor = if (isOverdue) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color(0xFF08240D)
-    val subColor = fgColor.copy(alpha = 0.82f)
     val hasSchedule = nextOilMileage > 0
+    val isDueNow = hasSchedule && kmsRemaining == 0.0
+    val bgColor = when {
+        isOverdue -> iOSRed
+        isDueNow -> iOSOrange
+        else -> iOSGreen
+    }
+    val fgColor = if (isOverdue || isDueNow) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color(0xFF08240D)
+    val subColor = fgColor.copy(alpha = 0.82f)
 
     Row(
         modifier = Modifier
@@ -214,21 +219,25 @@ internal fun EntryPreview(
         val odoDelta = prevPosOdo?.let { fuel.mileage - it }
 
         // Accurate full-tank mileage (combines any partial fills since the previous full tank)
-        val fullTankStats: Pair<Double, Double>? = if (fuel.countsAsFullTank() && fuel.mileage > 0) {
+        val fullTankStats: Triple<Double, Double, Double>? = if (fuel.countsAsFullTank() && fuel.mileage > 0) {
             val prevFull = allFuelEntries
-                .filter { it.id != fuel.id && it.countsAsFullTank() && it.mileage > 0 && it.mileage < fuel.mileage }
-                .maxByOrNull { it.mileage }
+                .filter { it.id != fuel.id && it.countsAsFullTank() && it.mileage > 0 && it.mileage <= fuel.mileage && (it.mileage < fuel.mileage || it.date <= fuel.date) }
+                .maxWithOrNull(compareBy({ it.mileage }, { it.date }, { it.id }))
             if (prevFull != null) {
                 val dist = fuel.mileage - prevFull.mileage
-                val partialsLiters = allFuelEntries
-                    .filter { it.id != fuel.id && !it.countsAsFullTank() && it.mileage > prevFull.mileage && it.mileage < fuel.mileage }
-                    .sumOf { it.liters }
-                val totalLiters = partialsLiters + fuel.liters
-                if (dist > 0 && totalLiters > 0) (dist / totalLiters) to dist else null
+                val partials = allFuelEntries.filter {
+                    it.id != fuel.id && it.id != prevFull.id && !it.countsAsFullTank() &&
+                        it.mileage >= prevFull.mileage && it.mileage <= fuel.mileage &&
+                        (it.mileage > prevFull.mileage || it.date >= prevFull.date) &&
+                        (it.mileage < fuel.mileage || it.date <= fuel.date)
+                }
+                val totalLiters = partials.sumOf { it.liters } + fuel.liters
+                val totalAmount = partials.sumOf { it.amount } + fuel.amount
+                if (dist > 0 && totalLiters > 0) Triple(dist / totalLiters, dist, totalAmount) else null
             } else null
         } else null
 
-        Triple(odoDelta, fullTankStats?.first, fullTankStats?.second)
+        Pair(odoDelta, fullTankStats)
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -260,12 +269,11 @@ internal fun EntryPreview(
                         if (fuel.liters > 0 && fuel.amount > 0) {
                             PreviewRow("Per liter", "Rs. %,.2f".format(fuel.amount / fuel.liters))
                         }
-                        val fullTankKmL = odoMileageStats?.second
-                        val fullTankDist = odoMileageStats?.third
-                        if (fullTankKmL != null && fullTankKmL > 0) {
-                            PreviewRow("Mileage", "%.1f km/L".format(fullTankKmL))
-                            if (fuel.amount > 0 && fullTankDist != null && fullTankDist > 0) {
-                                PreviewRow("Cost per km", "Rs. %,.2f/km".format(fuel.amount / fullTankDist))
+                        val fullTankStats = odoMileageStats?.second
+                        if (fullTankStats != null && fullTankStats.first > 0) {
+                            PreviewRow("Mileage", "%.1f km/L".format(fullTankStats.first))
+                            if (fullTankStats.third > 0 && fullTankStats.second > 0) {
+                                PreviewRow("Cost per km", "Rs. %,.2f/km".format(fullTankStats.third / fullTankStats.second))
                             }
                         }
                     }
@@ -284,13 +292,16 @@ internal fun EntryPreview(
             log.fuel?.trip?.let { trip ->
                 val fuel = log.fuel
                 val odoDelta = odoMileageStats?.first
-                val tripKmPerLiter = if (trip.tripKm > 0 && fuel.liters > 0) trip.tripKm / fuel.liters else null
-                val tripCostPerKm = if (trip.tripKm > 0 && fuel.amount > 0) fuel.amount / trip.tripKm else null
+                val tripKmPerLiter = if (fuel.countsAsFullTank() && trip.tripKm > 0 && fuel.liters > 0) trip.tripKm / fuel.liters else null
+                val tripCostPerKm = if (fuel.countsAsFullTank() && trip.tripKm > 0 && fuel.amount > 0) fuel.amount / trip.tripKm else null
                 Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
                     Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         PreviewRow("From", trip.tripFrom)
                         PreviewRow("To", trip.tripTo)
                         trip.tripVia?.takeIf { it.isNotBlank() }?.let { PreviewRow("Via", it) }
+                        if (trip.isRoundTrip == true) {
+                            PreviewRow("Trip type", "Round trip (×2)")
+                        }
                         HorizontalDivider()
                         PreviewRow("Trip distance", "%,.1f km".format(trip.tripKm))
                         if (tripKmPerLiter != null) {
@@ -305,7 +316,7 @@ internal fun EntryPreview(
                             val diffLabel = when {
                                 kotlin.math.abs(diff) < 1.0 -> "Matches trip estimate"
                                 diff > 0 -> "+%,.1f km over estimate".format(diff)
-                                else -> "%,.1f km under estimate".format(diff)
+                                else -> "%,.1f km under estimate".format(kotlin.math.abs(diff))
                             }
                             PreviewRow("Difference", diffLabel)
                         }

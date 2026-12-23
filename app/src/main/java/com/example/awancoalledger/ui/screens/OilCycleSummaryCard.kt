@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import com.example.awancoalledger.data.FuelEntry
 import com.example.awancoalledger.data.FuelTrip
 import com.example.awancoalledger.data.MaintenanceEntry
+import com.example.awancoalledger.data.countsAsFullTank
 import com.example.awancoalledger.ui.theme.iOSBlue
 import com.example.awancoalledger.ui.theme.iOSGreen
 import com.example.awancoalledger.ui.theme.iOSOrange
@@ -109,8 +110,11 @@ private fun buildComputedOilCycle(
     val nonMotorwayKm = (loggedTripKm - motorwayKm).coerceAtLeast(0.0)
 
     val citiesWithCounts = allTrips
-        .flatMap { listOf(it.tripFrom.trim(), it.tripTo.trim()) }
-        .filter { it.isNotEmpty() }
+        .flatMap { trip ->
+            listOf(trip.tripFrom.trim(), trip.tripTo.trim())
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase(Locale.getDefault()) }
+        }
         .groupBy { it.lowercase(Locale.getDefault()) }
         .values
         .map { group -> group.first() to group.size }
@@ -119,7 +123,7 @@ private fun buildComputedOilCycle(
     val groupedTrips = fuelWithTrips
         .groupBy { f ->
             val t = requireNotNull(f.trip)
-            "${t.tripFrom.trim().lowercase(Locale.getDefault())}|${t.tripTo.trim().lowercase(Locale.getDefault())}|${t.tripVia.orEmpty().trim().lowercase(Locale.getDefault())}|${kotlin.math.round(t.tripKm)}"
+            "${t.tripFrom.trim().lowercase(Locale.getDefault())}|${t.tripTo.trim().lowercase(Locale.getDefault())}|${t.tripVia.orEmpty().trim().lowercase(Locale.getDefault())}|${kotlin.math.round(t.tripKm)}|${t.isRoundTrip == true}"
         }
         .values
         .map { groupEntries ->
@@ -308,7 +312,9 @@ internal fun shareOilCycleText(
         cycle.groupedTrips.forEach { g ->
             val via = g.trip.tripVia?.takeIf { it.isNotBlank() }?.let { " via $it" }.orEmpty()
             val cnt = if (g.count > 1) " (${g.count}×)" else ""
-            sb.appendLine("• ${g.trip.tripFrom} → ${g.trip.tripTo}$via — %,.1f km$cnt".format(g.trip.tripKm))
+            val arrow = if (g.trip.isRoundTrip == true) "⇄" else "→"
+            val rtTag = if (g.trip.isRoundTrip == true) " (round trip)" else ""
+            sb.appendLine("• ${g.trip.tripFrom} $arrow ${g.trip.tripTo}$via — ${"%,.1f".format(g.trip.tripKm)} km$rtTag$cnt")
         }
     }
     val intent = Intent(Intent.ACTION_SEND).apply {
@@ -538,8 +544,10 @@ internal fun OilCycleSummaryCard(
                                 }
                             }
                             cycle.longestTrip?.let { longest ->
+                                val arrow = if (longest.isRoundTrip == true) "⇄" else "→"
+                                val rtTag = if (longest.isRoundTrip == true) " · round trip" else ""
                                 Text(
-                                    "Longest trip: ${longest.tripFrom} → ${longest.tripTo} (%,.1f km)".format(longest.tripKm),
+                                    "Longest trip: ${longest.tripFrom} $arrow ${longest.tripTo} (${"%,.1f".format(longest.tripKm)} km$rtTag)",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -612,8 +620,9 @@ internal fun OilCycleSummaryCard(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                            val arrow = if (group.trip.isRoundTrip == true) "⇄" else "→"
                                             Text(
-                                                "${group.trip.tripFrom} → ${group.trip.tripTo}",
+                                                "${group.trip.tripFrom} $arrow ${group.trip.tripTo}",
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = FontWeight.Medium,
                                                 maxLines = 1,
@@ -651,7 +660,7 @@ internal fun OilCycleSummaryCard(
                                     when (event) {
                                         is CycleTimelineEvent.TripEvent -> {
                                             val trip = event.trip
-                                            val kmL = if (trip.tripKm > 0 && event.entry.liters > 0) {
+                                            val kmL = if (event.entry.countsAsFullTank() && trip.tripKm > 0 && event.entry.liters > 0) {
                                                 "%.1f km/L".format(trip.tripKm / event.entry.liters)
                                             } else null
                                             Row(
@@ -666,8 +675,9 @@ internal fun OilCycleSummaryCard(
                                                 )
                                                 Spacer(Modifier.width(10.dp))
                                                 Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                                    val arrow = if (trip.isRoundTrip == true) "⇄" else "→"
                                                     Text(
-                                                        "${trip.tripFrom} → ${trip.tripTo}",
+                                                        "${trip.tripFrom} $arrow ${trip.tripTo}",
                                                         style = MaterialTheme.typography.bodyMedium,
                                                         fontWeight = FontWeight.Medium,
                                                         maxLines = 1,

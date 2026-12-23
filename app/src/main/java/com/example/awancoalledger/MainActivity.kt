@@ -421,7 +421,11 @@ fun MainAppContainer(factory: LedgerViewModelFactory, appBackdrop: LayerBackdrop
                     SettingsScreen(
                         authVm,
                         vm, 
-                        onNavigateToShortcut = { route -> navController.navigate(route) }
+                        onNavigateToShortcut = { route ->
+                            navController.navigate(route) {
+                                launchSingleTop = true
+                            }
+                        }
                     ) 
                 }
                 composable("vehicle_tracker") { backStackEntry ->
@@ -455,10 +459,16 @@ fun MainAppContainer(factory: LedgerViewModelFactory, appBackdrop: LayerBackdrop
                     OilCycleDetailScreen(
                         viewModel = vm,
                         oilChangeId = oilChangeId,
-                        onNavigateBack = { navController.popBackStack() },
+                        onNavigateBack = {
+                            if (navController.currentDestination?.route == "oil_cycle_detail/{oilChangeId}") {
+                                navController.popBackStack()
+                            }
+                        },
                         onLogOilChange = {
-                            navController.previousBackStackEntry?.savedStateHandle?.set("open_oil_log", true)
-                            navController.popBackStack()
+                            if (navController.currentDestination?.route == "oil_cycle_detail/{oilChangeId}") {
+                                navController.previousBackStackEntry?.savedStateHandle?.set("open_oil_log", true)
+                                navController.popBackStack()
+                            }
                         }
                     )
                 }

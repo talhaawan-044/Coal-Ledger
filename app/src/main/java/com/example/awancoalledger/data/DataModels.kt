@@ -296,7 +296,8 @@ data class FuelTrip(
     val tripFrom: String,
     val tripTo: String,
     val tripKm: Double,
-    val tripVia: String? = null
+    val tripVia: String? = null,
+    val isRoundTrip: Boolean? = null
 )
 
 @Entity(

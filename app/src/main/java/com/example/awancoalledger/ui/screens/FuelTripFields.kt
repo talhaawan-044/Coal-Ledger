@@ -22,8 +22,12 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.awancoalledger.data.FuelTrip
@@ -46,6 +50,140 @@ data class SavedTripOption(
 
 internal enum class DistanceSource { NONE, ROAD, APPROXIMATE, COPIED, MANUAL }
 
+internal fun sanitizeDecimalInput(raw: String): String {
+    if (raw.isEmpty()) return ""
+    // Keep digits, dots, commas, and whitespace briefly so prefix dots like "Rs. 1,500.50" don't merge
+    val rough = buildString(raw.length) {
+        for (ch in raw) {
+            if (ch.isDigit() || ch == '.' || ch == ',' || ch.isWhitespace()) append(ch)
+        }
+    }
+    // Keep '.' or ',' only when adjacent to a digit (drops "Rs." dots and stray punctuation)
+    val stripped = buildString(rough.length) {
+        for (i in rough.indices) {
+            val ch = rough[i]
+            when {
+                ch.isDigit() -> append(ch)
+                ch == '.' || ch == ',' -> {
+                    val prevIsDigit = i > 0 && rough[i - 1].isDigit()
+                    val nextIsDigit = i + 1 < rough.length && rough[i + 1].isDigit()
+                    if (prevIsDigit || nextIsDigit) append(ch)
+                }
+            }
+        }
+    }
+    if (stripped.isEmpty()) return ""
+
+    val hasComma = stripped.contains(',')
+    val hasDot = stripped.contains('.')
+    val normalized = when {
+        hasComma && hasDot -> {
+            if (stripped.lastIndexOf(',') > stripped.lastIndexOf('.')) {
+                stripped.replace(".", "").replace(',', '.')
+            } else {
+                stripped.replace(",", "")
+            }
+        }
+        hasComma -> {
+            val commaCount = stripped.count { it == ',' }
+            val afterComma = stripped.substringAfterLast(',')
+            if (commaCount > 1 || afterComma.length == 3) {
+                stripped.replace(",", "")
+            } else {
+                stripped.replace(',', '.')
+            }
+        }
+        else -> stripped
+    }
+
+    var seenDot = false
+    return buildString(normalized.length) {
+        for (ch in normalized) {
+            when {
+                ch.isDigit() -> append(ch)
+                ch == '.' && !seenDot -> {
+                    seenDot = true
+                    append(ch)
+                }
+            }
+        }
+    }
+}
+
+internal class DecimalThousandsVisualTransformation : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val original = text.text
+        if (original.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
+
+        val dotIndex = original.indexOf('.').takeIf { it >= 0 } ?: original.length
+        val origToTrans = IntArray(original.length + 1)
+        val transBuilder = StringBuilder(original.length + original.length / 3)
+        val transToOrigList = mutableListOf<Int>()
+
+        for (i in 0 until dotIndex) {
+            if (i > 0 && (dotIndex - i) % 3 == 0) {
+                transBuilder.append(',')
+                transToOrigList.add(i)
+            }
+            origToTrans[i] = transBuilder.length
+            transBuilder.append(original[i])
+            transToOrigList.add(i)
+        }
+        for (i in dotIndex until original.length) {
+            origToTrans[i] = transBuilder.length
+            transBuilder.append(original[i])
+            transToOrigList.add(i)
+        }
+        origToTrans[original.length] = transBuilder.length
+        transToOrigList.add(original.length)
+
+        val formatted = transBuilder.toString()
+        val transToOrig = transToOrigList.toIntArray()
+
+        val mapping = object : OffsetMapping {
+            override fun originalToTransformed(offset: Int): Int {
+                return origToTrans[offset.coerceIn(0, original.length)]
+            }
+
+            override fun transformedToOriginal(offset: Int): Int {
+                return transToOrig[offset.coerceIn(0, formatted.length)]
+            }
+        }
+        return TransformedText(AnnotatedString(formatted), mapping)
+    }
+}
+
+internal fun parseFlexibleNumber(raw: String): Double? {
+    val clean = raw.trim().replace(" ", "")
+    if (clean.isEmpty()) return null
+    val hasComma = clean.contains(',')
+    val hasDot = clean.contains('.')
+    val normalized = when {
+        hasComma && hasDot -> {
+            if (clean.lastIndexOf(',') > clean.lastIndexOf('.')) {
+                // European style: 1.250,50
+                clean.replace(".", "").replace(',', '.')
+            } else {
+                // Standard style: 1,250.50
+                clean.replace(",", "")
+            }
+        }
+        hasComma -> {
+            val commaCount = clean.count { it == ',' }
+            val afterComma = clean.substringAfterLast(',')
+            if (commaCount > 1 || afterComma.length == 3) {
+                // Thousands separator(s): 1,250 or 1,250,000
+                clean.replace(",", "")
+            } else {
+                // Decimal comma: 12,5 or 12,50
+                clean.replace(',', '.')
+            }
+        }
+        else -> clean
+    }
+    return normalized.toDoubleOrNull()?.takeIf { it.isFinite() }
+}
+
 private fun formatTripKm(value: Double): String {
     if (!value.isFinite() || value <= 0) return ""
     val scale = if (value >= 100) 1 else 2
@@ -65,28 +203,64 @@ private fun formatDuration(minutes: Int): String {
     }
 }
 
+private val HIGHWAY_LABEL_REGEX = Regex(
+    "^([MNEL][- ]?\\d+(\\s+(Motorway|Highway|Hwy|Expressway)(\\s*\\([^)]+\\))?)?|GT Road\\s*\\(N-5\\)|Makran Coastal Hwy\\s*\\(N-10\\)|RCD Highway\\s*\\(N-25\\)|Karakoram Highway\\s*\\(N-35\\)|Quetta[–-]Taftan Hwy\\s*\\(N-40\\)|Nowshera[–-]Chitral Rd\\s*\\(N-45\\)|Kuchlak[–-]DI Khan Hwy\\s*\\(N-50\\)|Indus Highway\\s*\\(N-55\\)|Sukkur[–-]Quetta Hwy\\s*\\(N-65\\)|Multan[–-]Qila Saifullah\\s*\\(N-70\\)|Murree Expressway\\s*\\(E-75\\)|Hazara Expressway\\s*\\(E-35\\)|Rough (non-motorway )?road estimate)$",
+    RegexOption.IGNORE_CASE
+)
+
+internal fun splitSavedVia(rawVia: String?): Pair<String, String> {
+    val parts = rawVia
+        ?.split("·")
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        .orEmpty()
+    if (parts.isEmpty()) return "" to ""
+    if (parts.size == 1) {
+        val single = parts.first()
+        return if (HIGHWAY_LABEL_REGEX.matches(single)) "" to single else single to ""
+    }
+    val last = parts.last()
+    return if (HIGHWAY_LABEL_REGEX.matches(last)) {
+        parts.dropLast(1).joinToString(" · ") to last
+    } else {
+        parts.joinToString(" · ") to ""
+    }
+}
+
 internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = false) {
+    private val initialViaParts = splitSavedVia(existing?.tripVia)
+    private val initialIsRoundTrip = existing?.isRoundTrip == true
+    private var baseOneWayKm: Double? = existing?.tripKm
+        ?.takeIf { it.isFinite() && it > 0 }
+        ?.let { if (initialIsRoundTrip) it / 2.0 else it }
+
     var enabled by mutableStateOf(existing != null)
     var from by mutableStateOf(existing?.tripFrom.orEmpty())
     var to by mutableStateOf(existing?.tripTo.orEmpty())
-    var showVia by mutableStateOf(false)
-    var viaText by mutableStateOf("")
+    var showVia by mutableStateOf(initialViaParts.first.isNotEmpty())
+    var viaText by mutableStateOf(initialViaParts.first)
     var origin by mutableStateOf<PlacePoint?>(null)
     var destination by mutableStateOf<PlacePoint?>(null)
     var viaPoint by mutableStateOf<PlacePoint?>(null)
     var distance by mutableStateOf(existing?.tripKm?.let(::formatTripKm).orEmpty())
-    var isRoundTrip by mutableStateOf(false)
+    var isRoundTrip by mutableStateOf(initialIsRoundTrip)
     var avoidMotorways by mutableStateOf(defaultAvoidMotorways)
     var distanceSource by mutableStateOf(if (existing != null) DistanceSource.MANUAL else DistanceSource.NONE)
     var availableRoutes by mutableStateOf<List<RouteEstimate>>(emptyList())
     var selectedRouteIndex by mutableIntStateOf(0)
     var estimateDurationMinutes by mutableStateOf<Int?>(null)
-    var selectedViaLabel by mutableStateOf(existing?.tripVia.orEmpty())
-    var message by mutableStateOf("")
+    var selectedViaLabel by mutableStateOf(initialViaParts.second)
+    var message by mutableStateOf(
+        if (existing != null) {
+            val modeLabel = if (initialIsRoundTrip) "round trip" else "one-way"
+            if (initialViaParts.second.isNotBlank()) "Saved via ${initialViaParts.second} ($modeLabel)."
+            else "Saved trip ($modeLabel)."
+        } else ""
+    )
     var usedOsmData by mutableStateOf(false)
     var needsRouteLookup by mutableStateOf(false)
 
-    fun parsedKm(): Double? = distance.replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
+    fun parsedKm(): Double? = parseFlexibleNumber(distance)?.takeIf { it > 0 }
 
     private fun savedViaText(): String? {
         val parts = listOfNotNull(
@@ -99,12 +273,19 @@ internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = f
     fun value(): FuelTrip? {
         val km = parsedKm() ?: return null
         if (from.isBlank() || to.isBlank()) return null
-        return FuelTrip(from.trim(), to.trim(), km, savedViaText())
+        return FuelTrip(
+            tripFrom = from.trim(),
+            tripTo = to.trim(),
+            tripKm = km,
+            tripVia = savedViaText(),
+            isRoundTrip = isRoundTrip
+        )
     }
 
     private fun triggerLookupIfReady() {
         availableRoutes = emptyList()
         selectedRouteIndex = 0
+        selectedViaLabel = ""
         if (origin != null && destination != null) {
             needsRouteLookup = true
         }
@@ -132,10 +313,17 @@ internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = f
     }
 
     fun clearVia() {
+        val hadVia = viaPoint != null || viaText.isNotBlank()
         showVia = false
         viaText = ""
         viaPoint = null
-        triggerLookupIfReady()
+        if (hadVia && distanceSource != DistanceSource.MANUAL) {
+            triggerLookupIfReady()
+        } else if (hadVia) {
+            selectedViaLabel = ""
+            availableRoutes = emptyList()
+            selectedRouteIndex = 0
+        }
     }
 
     fun updateFromText(text: String) {
@@ -144,6 +332,7 @@ internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = f
             origin = null
             availableRoutes = emptyList()
             selectedRouteIndex = 0
+            selectedViaLabel = ""
             needsRouteLookup = false
         }
     }
@@ -154,6 +343,7 @@ internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = f
             destination = null
             availableRoutes = emptyList()
             selectedRouteIndex = 0
+            selectedViaLabel = ""
             needsRouteLookup = false
         }
     }
@@ -164,6 +354,7 @@ internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = f
             viaPoint = null
             availableRoutes = emptyList()
             selectedRouteIndex = 0
+            selectedViaLabel = ""
             needsRouteLookup = false
         }
     }
@@ -176,27 +367,45 @@ internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = f
         to = oldFrom
         destination = oldOrigin
         if (origin != null && destination != null && distanceSource != DistanceSource.MANUAL) {
-            needsRouteLookup = false
+            triggerLookupIfReady()
         }
     }
 
-    fun applyRecent(trip: FuelTrip) {
+    fun applyRecent(trip: FuelTrip, onDistanceChanged: ((Double?) -> Unit)? = null) {
+        val (restoredStop, restoredRouteLabel) = splitSavedVia(trip.tripVia)
+        val roundTrip = trip.isRoundTrip == true
         from = trip.tripFrom
         to = trip.tripTo
         origin = null
         destination = null
-        showVia = false
-        viaText = ""
+        showVia = restoredStop.isNotEmpty()
+        viaText = restoredStop
         viaPoint = null
         availableRoutes = emptyList()
         selectedRouteIndex = 0
-        isRoundTrip = false
+        isRoundTrip = roundTrip
+        baseOneWayKm = trip.tripKm.takeIf { it.isFinite() && it > 0 }?.let { if (roundTrip) it / 2.0 else it }
         distance = formatTripKm(trip.tripKm)
         distanceSource = DistanceSource.COPIED
         estimateDurationMinutes = null
-        selectedViaLabel = trip.tripVia.orEmpty()
+        selectedViaLabel = restoredRouteLabel
         needsRouteLookup = false
-        message = if (!trip.tripVia.isNullOrBlank()) "Copied (${trip.tripVia})." else "Copied from past trips."
+        val modeLabel = if (roundTrip) "round trip" else "one-way"
+        message = if (!trip.tripVia.isNullOrBlank()) "Copied (${trip.tripVia} · $modeLabel)." else "Copied from past trips ($modeLabel)."
+        onDistanceChanged?.invoke(parsedKm())
+    }
+
+    fun updateManualDistance(newText: String, onDistanceChanged: ((Double?) -> Unit)? = null) {
+        distance = newText
+        distanceSource = if (newText.isBlank()) DistanceSource.NONE else DistanceSource.MANUAL
+        availableRoutes = emptyList()
+        selectedRouteIndex = 0
+        needsRouteLookup = false
+        estimateDurationMinutes = null
+        message = ""
+        val km = parsedKm()
+        baseOneWayKm = km?.let { if (isRoundTrip) it / 2.0 else it }
+        onDistanceChanged?.invoke(km)
     }
 
     fun toggleAvoidMotorways(avoid: Boolean) {
@@ -205,41 +414,52 @@ internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = f
         triggerLookupIfReady()
     }
 
-    fun toggleRoundTrip(roundTrip: Boolean) {
+    fun toggleRoundTrip(roundTrip: Boolean, onDistanceChanged: ((Double?) -> Unit)? = null) {
         if (isRoundTrip == roundTrip) return
         val current = parsedKm()
+        val chosen = if (distanceSource == DistanceSource.MANUAL) null else availableRoutes.getOrNull(selectedRouteIndex)
+        val oneWay = chosen?.oneWayKm
+            ?: baseOneWayKm
+            ?: current?.let { if (isRoundTrip) it / 2.0 else it }
         isRoundTrip = roundTrip
-        val chosen = availableRoutes.getOrNull(selectedRouteIndex)
-        if (chosen != null) {
-            val scaled = if (roundTrip) chosen.oneWayKm * 2.0 else chosen.oneWayKm
-            distance = formatTripKm(scaled)
-            message = buildEstimateMessage(roundTrip, chosen.durationMinutes, chosen.viaLabel, chosen.isApproximate)
-        } else if (current != null) {
-            val next = if (roundTrip) current * 2.0 else current / 2.0
+        if (oneWay != null && oneWay.isFinite() && oneWay > 0) {
+            baseOneWayKm = oneWay
+            val next = if (roundTrip) oneWay * 2.0 else oneWay
             distance = formatTripKm(next)
-            if (distanceSource == DistanceSource.ROAD || distanceSource == DistanceSource.APPROXIMATE) {
-                message = buildEstimateMessage(roundTrip, estimateDurationMinutes, selectedViaLabel, distanceSource == DistanceSource.APPROXIMATE)
+            val modeLabel = if (roundTrip) "round trip" else "one-way"
+            message = when {
+                chosen != null -> buildEstimateMessage(roundTrip, chosen.durationMinutes, chosen.viaLabel, chosen.isApproximate)
+                distanceSource == DistanceSource.ROAD || distanceSource == DistanceSource.APPROXIMATE ->
+                    buildEstimateMessage(roundTrip, estimateDurationMinutes, selectedViaLabel, distanceSource == DistanceSource.APPROXIMATE)
+                selectedViaLabel.isNotBlank() -> "Via $selectedViaLabel ($modeLabel)."
+                else -> "Updated to $modeLabel."
             }
+            onDistanceChanged?.invoke(parsedKm())
         }
     }
 
-    fun selectRouteOption(index: Int) {
+    fun selectRouteOption(index: Int, onDistanceChanged: ((Double?) -> Unit)? = null) {
         val estimate = availableRoutes.getOrNull(index) ?: return
         selectedRouteIndex = index
-        applyEstimate(estimate, replaceOptions = false)
+        applyEstimate(estimate, replaceOptions = false, onDistanceChanged = onDistanceChanged)
     }
 
-    fun applyRoutes(routes: List<RouteEstimate>) {
+    fun applyRoutes(routes: List<RouteEstimate>, onDistanceChanged: ((Double?) -> Unit)? = null) {
         availableRoutes = routes
         selectedRouteIndex = 0
-        routes.firstOrNull()?.let { applyEstimate(it, replaceOptions = false) }
+        routes.firstOrNull()?.let { applyEstimate(it, replaceOptions = false, onDistanceChanged = onDistanceChanged) }
     }
 
-    fun applyEstimate(estimate: RouteEstimate, replaceOptions: Boolean = true) {
+    fun applyEstimate(
+        estimate: RouteEstimate,
+        replaceOptions: Boolean = true,
+        onDistanceChanged: ((Double?) -> Unit)? = null
+    ) {
         if (replaceOptions) {
             availableRoutes = listOf(estimate)
             selectedRouteIndex = 0
         }
+        baseOneWayKm = estimate.oneWayKm
         val km = if (isRoundTrip) estimate.oneWayKm * 2.0 else estimate.oneWayKm
         distance = formatTripKm(km)
         estimateDurationMinutes = estimate.durationMinutes
@@ -248,6 +468,7 @@ internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = f
         needsRouteLookup = false
         usedOsmData = true
         message = buildEstimateMessage(isRoundTrip, estimate.durationMinutes, estimate.viaLabel, estimate.isApproximate)
+        onDistanceChanged?.invoke(parsedKm())
     }
 
     private fun buildEstimateMessage(roundTrip: Boolean, durationMinutes: Int?, viaLabel: String, approx: Boolean): String {
@@ -275,6 +496,8 @@ internal fun TripFields(
     fuelPricePerLiter: Double? = null,
     baseOdometer: Double = 0.0,
     currentEnteredOdometer: Double? = null,
+    odometerLinkedToTrip: Boolean = false,
+    onDistanceChanged: ((Double?) -> Unit)? = null,
     onApplyOdometer: ((Double) -> Unit)? = null
 ) {
     val haptics = LocalHapticFeedback.current
@@ -295,8 +518,9 @@ internal fun TripFields(
                     Text("Trip details", fontWeight = FontWeight.SemiBold)
                     if (!draft.enabled && draft.value() != null) {
                         val viaSuffix = draft.value()?.tripVia?.let { " · via $it" }.orEmpty()
+                        val roundTripSuffix = if (draft.isRoundTrip) " (round trip)" else ""
                         Text(
-                            "${draft.from} → ${draft.to}$viaSuffix · ${draft.distance} km",
+                            "${draft.from} → ${draft.to}$viaSuffix · ${draft.distance} km$roundTripSuffix",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -322,6 +546,8 @@ internal fun TripFields(
                     fuelPricePerLiter = fuelPricePerLiter,
                     baseOdometer = baseOdometer,
                     currentEnteredOdometer = currentEnteredOdometer,
+                    odometerLinkedToTrip = odometerLinkedToTrip,
+                    onDistanceChanged = onDistanceChanged,
                     onApplyOdometer = onApplyOdometer
                 )
             }
@@ -340,6 +566,8 @@ private fun RouteEditor(
     fuelPricePerLiter: Double?,
     baseOdometer: Double,
     currentEnteredOdometer: Double?,
+    odometerLinkedToTrip: Boolean,
+    onDistanceChanged: ((Double?) -> Unit)?,
     onApplyOdometer: ((Double) -> Unit)?
 ) {
     val context = LocalContext.current
@@ -396,6 +624,9 @@ private fun RouteEditor(
     }
 
     LaunchedEffect(start, end, via, draft.avoidMotorways, draft.needsRouteLookup, routeRetry) {
+        if (start == null || end == null || draft.distanceSource == DistanceSource.COPIED) {
+            routeFailed = false
+        }
         if (!draft.needsRouteLookup || start == null || end == null) return@LaunchedEffect
         routing = true
         routeFailed = false
@@ -410,7 +641,7 @@ private fun RouteEditor(
             )
             currentCoroutineContext().ensureActive()
             if (draft.origin == start && draft.destination == end && draft.viaPoint == via && draft.needsRouteLookup) {
-                draft.applyRoutes(routes)
+                draft.applyRoutes(routes, onDistanceChanged)
             }
         } catch (e: CancellationException) {
             throw e
@@ -692,7 +923,7 @@ private fun RouteEditor(
                     selected = !draft.isRoundTrip,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        draft.toggleRoundTrip(false)
+                        draft.toggleRoundTrip(false, onDistanceChanged)
                     }
                 )
                 CategoryFilterChip(
@@ -700,7 +931,7 @@ private fun RouteEditor(
                     selected = draft.isRoundTrip,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        draft.toggleRoundTrip(true)
+                        draft.toggleRoundTrip(true, onDistanceChanged)
                     }
                 )
             }
@@ -754,7 +985,7 @@ private fun RouteEditor(
                     Surface(
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            draft.selectRouteOption(idx)
+                            draft.selectRouteOption(idx, onDistanceChanged)
                         },
                         shape = RoundedCornerShape(12.dp),
                         color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)
@@ -825,18 +1056,18 @@ private fun RouteEditor(
         // Distance input
         OutlinedTextField(
             value = draft.distance,
-            onValueChange = {
-                draft.distance = it
-                draft.distanceSource = if (it.isBlank()) DistanceSource.NONE else DistanceSource.MANUAL
-                draft.needsRouteLookup = false
-                draft.estimateDurationMinutes = null
-                draft.message = ""
-                routeFailed = false
+            onValueChange = { raw ->
+                val sanitized = sanitizeDecimalInput(raw)
+                if (sanitized != draft.distance) {
+                    draft.updateManualDistance(sanitized, onDistanceChanged)
+                    routeFailed = false
+                }
             },
             modifier = Modifier.fillMaxWidth(),
             label = { Text("Trip distance (km)") },
             shape = RoundedCornerShape(12.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            visualTransformation = remember { DecimalThousandsVisualTransformation() },
             singleLine = true,
             trailingIcon = {
                 if (routing) {
@@ -853,11 +1084,12 @@ private fun RouteEditor(
                     }
                 }
             },
-            isError = attempted && draft.value() == null && !routing,
+            isError = attempted && draft.value() == null,
             supportingText = {
                 Text(
                     when {
-                        routing || routeFailed -> draft.message
+                        routing && attempted -> "Route lookup still running — wait a moment or enter km manually."
+                        routing || (routeFailed && start != null && end != null) -> draft.message
                         attempted && draft.value() == null -> "Enter both places and a positive distance."
                         draft.message.isNotBlank() -> draft.message
                         else -> "Pick both places for road routes or enter km manually."
@@ -874,7 +1106,7 @@ private fun RouteEditor(
                 Surface(
                     onClick = {
                         routeFailed = false
-                        draft.applyEstimate(rough)
+                        draft.applyEstimate(rough, onDistanceChanged = onDistanceChanged)
                     },
                     shape = RoundedCornerShape(50),
                     color = iOSOrange.copy(alpha = 0.14f)
@@ -946,7 +1178,11 @@ private fun RouteEditor(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         if (alreadyMatches) {
-                            "Odometer matches %,.0f km (+%s km)".format(suggestedOdo, formatTripKm(tripKm))
+                            if (odometerLinkedToTrip) {
+                                "Odometer auto-synced: %,.0f km (+%s km)".format(suggestedOdo, formatTripKm(tripKm))
+                            } else {
+                                "Odometer matches %,.0f km (+%s km)".format(suggestedOdo, formatTripKm(tripKm))
+                            }
                         } else {
                             "Set odometer to %,.0f km (+%s km)".format(suggestedOdo, formatTripKm(tripKm))
                         },
@@ -1023,7 +1259,7 @@ private fun RouteEditor(
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 activeField = null
                 suggestions = emptyList()
-                draft.applyRecent(chosen)
+                draft.applyRecent(chosen, onDistanceChanged)
                 showSavedTripsSheet = false
             }
         )
@@ -1131,7 +1367,7 @@ private fun SavedTripsPickerSheet(
                 ) {
                     items(
                         items = filtered,
-                        key = { "${it.trip.tripFrom}|${it.trip.tripTo}|${it.trip.tripVia.orEmpty()}|${it.trip.tripKm}" }
+                        key = { "${it.trip.tripFrom}|${it.trip.tripTo}|${it.trip.tripVia.orEmpty()}|${it.trip.tripKm}|${it.trip.isRoundTrip == true}" }
                     ) { opt ->
                         Surface(
                             onClick = { onSelect(opt.trip) },
@@ -1149,35 +1385,68 @@ private fun SavedTripsPickerSheet(
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(Modifier.width(12.dp))
+                                val isRoundTrip = opt.trip.isRoundTrip == true
+                                val arrow = if (isRoundTrip) "⇄" else "→"
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(
-                                        "${opt.trip.tripFrom} → ${opt.trip.tripTo}",
+                                        "${opt.trip.tripFrom} $arrow ${opt.trip.tripTo}",
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    opt.trip.tripVia?.takeIf { it.isNotBlank() }?.let { viaText ->
-                                        val lowerVia = viaText.lowercase(Locale.getDefault())
-                                        val isMotorway = lowerVia.contains("motorway") || isMotorwayCode(viaText)
-                                        val isNonMotorway = lowerVia.contains("gt road") || lowerVia.contains("n-5") || lowerVia.contains("indus")
-                                        val badgeTint = when {
-                                            isMotorway -> iOSOrange
-                                            isNonMotorway -> iOSGreen
-                                            else -> MaterialTheme.colorScheme.primary
-                                        }
-                                        Surface(
-                                            shape = RoundedCornerShape(50),
-                                            color = badgeTint.copy(alpha = 0.14f)
+                                    if (isRoundTrip) {
+                                        Text(
+                                            "Two-way: ${opt.trip.tripFrom} → ${opt.trip.tripTo} → ${opt.trip.tripFrom}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (isRoundTrip || !opt.trip.tripVia.isNullOrBlank()) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(
-                                                "via $viaText",
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = badgeTint,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            if (isRoundTrip) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                                ) {
+                                                    Text(
+                                                        "Round trip",
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                            opt.trip.tripVia?.takeIf { it.isNotBlank() }?.let { viaText ->
+                                                val lowerVia = viaText.lowercase(Locale.getDefault())
+                                                val isMotorway = lowerVia.contains("motorway") || isMotorwayCode(viaText)
+                                                val isNonMotorway = lowerVia.contains("gt road") || lowerVia.contains("n-5") || lowerVia.contains("indus")
+                                                val badgeTint = when {
+                                                    isMotorway -> iOSOrange
+                                                    isNonMotorway -> iOSGreen
+                                                    else -> MaterialTheme.colorScheme.primary
+                                                }
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = badgeTint.copy(alpha = 0.14f)
+                                                ) {
+                                                    Text(
+                                                        "via $viaText",
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = badgeTint,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                     val meta = buildList {

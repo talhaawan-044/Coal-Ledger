@@ -94,7 +94,7 @@ object DataExchangeUtils {
                 val to = (t.tripTo as String?)?.trim().orEmpty()
                 val via = (t.tripVia as String?)?.trim()?.takeIf { it.isNotEmpty() }
                 if (from.isNotEmpty() && to.isNotEmpty() && t.tripKm.isFinite() && t.tripKm > 0.0) {
-                    FuelTrip(from, to, t.tripKm, via)
+                    FuelTrip(from, to, t.tripKm, via, t.isRoundTrip)
                 } else null
             }
             val safeNote = (f.note as String?)?.trim()?.takeIf { it.isNotEmpty() }
@@ -149,7 +149,27 @@ object DataExchangeUtils {
             )
         }
 
+        val safeParties = (raw.parties as List<Party?>?).orEmpty().filterNotNull()
+        val partyIds = safeParties.map { it.id }.toSet()
+        val safeEntries = (raw.entries as List<LedgerEntry?>?).orEmpty().filterNotNull().filter { it.partyId in partyIds }
+        val safePayments = (raw.payments as List<Payment?>?).orEmpty().filterNotNull().filter { it.partyId in partyIds }
+
+        val safeReminderLists = (raw.reminderLists as List<ReminderList?>?).orEmpty().filterNotNull()
+        val reminderListIds = safeReminderLists.map { it.id }.toSet()
+        val safeReminders = (raw.reminders as List<Reminder?>?).orEmpty().filterNotNull().filter { it.listId in reminderListIds }
+
+        val safeStocks = (raw.stocks as List<Stock?>?).orEmpty().filterNotNull()
+        val stockIds = safeStocks.map { it.id }.toSet()
+        val safeStockEntries = (raw.stockEntries as List<StockEntry?>?).orEmpty().filterNotNull().filter { it.stockId in stockIds }
+
         return raw.copy(
+            parties = safeParties,
+            entries = safeEntries,
+            payments = safePayments,
+            reminderLists = safeReminderLists,
+            reminders = safeReminders,
+            stocks = safeStocks,
+            stockEntries = safeStockEntries,
             vehicles = safeVehicles,
             fuelEntries = safeFuel,
             maintenanceEntries = safeMaint,

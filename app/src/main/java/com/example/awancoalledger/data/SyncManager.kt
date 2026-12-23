@@ -621,9 +621,10 @@ class SyncManager(
         val to = data["tripTo"] as? String
         val km = (data["tripKm"] as? Number)?.toDouble()
         val via = (data["tripVia"] as? String)?.takeIf { it.isNotBlank() }
+        val isRoundTrip = data["isRoundTrip"] as? Boolean
         dao.insertFuelEntry(FuelEntry(
             trip = if (!from.isNullOrBlank() && !to.isNullOrBlank() && km != null && km.isFinite() && km > 0)
-                FuelTrip(from, to, km, via) else null,
+                FuelTrip(from, to, km, via, isRoundTrip) else null,
             id = localId,
             vehicleId = vehicleId,
             mileage = mileage, liters = liters, amount = amount,
