@@ -50,6 +50,7 @@ import com.example.awancoalledger.ui.screens.StockDetailScreen
 import com.example.awancoalledger.ui.screens.FoldersScreen
 import com.example.awancoalledger.ui.screens.NotesScreen
 import com.example.awancoalledger.ui.screens.NoteEditorScreen
+import com.example.awancoalledger.ui.screens.OilCycleDetailScreen
 import com.example.awancoalledger.ui.screens.VehicleTrackerScreen
 import com.example.awancoalledger.utils.ReminderScheduler
 import com.example.awancoalledger.utils.NotificationHelper
@@ -423,7 +424,44 @@ fun MainAppContainer(factory: LedgerViewModelFactory, appBackdrop: LayerBackdrop
                         onNavigateToShortcut = { route -> navController.navigate(route) }
                     ) 
                 }
-                composable("vehicle_tracker") { val vm: com.example.awancoalledger.viewmodel.features.VehicleViewModel = viewModel(factory = factory); VehicleTrackerScreen(vm, onNavigateBack = { navController.popBackStack() }) }
+                composable("vehicle_tracker") { backStackEntry ->
+                    val vm: com.example.awancoalledger.viewmodel.features.VehicleViewModel = viewModel(factory = factory)
+                    val openOilLogRequested by backStackEntry.savedStateHandle
+                        .getStateFlow("open_oil_log", false)
+                        .collectAsState()
+                    VehicleTrackerScreen(
+                        viewModel = vm,
+                        onNavigateBack = { navController.popBackStack() },
+                        onOpenOilCycleDetail = { oilChangeId ->
+                            navController.navigate("oil_cycle_detail/$oilChangeId")
+                        },
+                        openOilLogRequested = openOilLogRequested,
+                        onOilLogRequestHandled = {
+                            backStackEntry.savedStateHandle["open_oil_log"] = false
+                        }
+                    )
+                }
+                composable(
+                    "oil_cycle_detail/{oilChangeId}",
+                    arguments = listOf(navArgument("oilChangeId") { type = NavType.IntType })
+                ) { backStackEntry ->
+                    val oilChangeId = backStackEntry.arguments?.getInt("oilChangeId") ?: return@composable
+                    val parentEntry = remember(backStackEntry) {
+                        runCatching { navController.getBackStackEntry("vehicle_tracker") }.getOrNull()
+                    }
+                    val vm: com.example.awancoalledger.viewmodel.features.VehicleViewModel =
+                        if (parentEntry != null) viewModel(parentEntry, factory = factory)
+                        else viewModel(factory = factory)
+                    OilCycleDetailScreen(
+                        viewModel = vm,
+                        oilChangeId = oilChangeId,
+                        onNavigateBack = { navController.popBackStack() },
+                        onLogOilChange = {
+                            navController.previousBackStackEntry?.savedStateHandle?.set("open_oil_log", true)
+                            navController.popBackStack()
+                        }
+                    )
+                }
                 // composable("reminders") { RemindersScreen(viewModel, onBack = { navController.popBackStack() }) }
                 
                 composable(

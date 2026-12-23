@@ -5,7 +5,9 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.awancoalledger.LedgerApplication
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.tasks.await
 import android.util.Log
 import com.example.awancoalledger.data.*
@@ -37,7 +39,7 @@ class SyncWorker(
         return try {
             firestore.collection("users").document(userId)
                 .collection(collection).document(syncId)
-                .set(map).await()
+                .set(map, SetOptions.merge()).await()
             Result.success()
         } catch (e: Exception) {
             Log.e("SyncWorker", "Failed to sync $collection/$syncId", e)
@@ -141,28 +143,48 @@ class SyncWorker(
                 val e = dao.getFuelEntryBySyncId(syncId) ?: return null
                 if (isInvalidDouble(e.mileage) || isInvalidDouble(e.liters) || isInvalidDouble(e.amount)) return null
                 val vehicleSyncId = dao.getVehicleById(e.vehicleId)?.syncId ?: ""
-                mapOf("schemaVersion" to 1, "isDeleted" to e.isDeleted, 
+                val data = mutableMapOf<String, Any>(
+                    "schemaVersion" to 1, "isDeleted" to e.isDeleted,
                     "vehicleSyncId" to vehicleSyncId,
                     "mileage" to e.mileage, "liters" to e.liters, "amount" to e.amount,
-                    "date" to e.date, "syncId" to e.syncId, "lastUpdated" to e.lastUpdated)
+                    "tripFrom" to e.trip?.tripFrom.orEmpty(), "tripTo" to e.trip?.tripTo.orEmpty(),
+                    "tripKm" to (e.trip?.tripKm ?: 0.0),
+                    "tripVia" to e.trip?.tripVia.orEmpty(),
+                    "isFullTank" to e.countsAsFullTank(),
+                    "date" to e.date, "syncId" to e.syncId, "lastUpdated" to e.lastUpdated
+                )
+                data["note"] = e.note?.trim()?.takeIf { it.isNotEmpty() } ?: FieldValue.delete()
+                data
             }
             "maintenance_entries" -> {
                 val e = dao.getMaintenanceEntryBySyncId(syncId) ?: return null
                 if (isInvalidDouble(e.mileage) || isInvalidDouble(e.cost)) return null
                 val vehicleSyncId = dao.getVehicleById(e.vehicleId)?.syncId ?: ""
-                mapOf("schemaVersion" to 1, "isDeleted" to e.isDeleted, 
+                val data = mutableMapOf<String, Any>(
+                    "schemaVersion" to 1, "isDeleted" to e.isDeleted,
                     "vehicleSyncId" to vehicleSyncId,
                     "mileage" to e.mileage, "cost" to e.cost, "description" to e.description,
-                    "type" to e.type, "date" to e.date, "syncId" to e.syncId, "lastUpdated" to e.lastUpdated)
+                    "type" to e.type, "date" to e.date, "syncId" to e.syncId, "lastUpdated" to e.lastUpdated
+                )
+                data["note"] = e.note?.trim()?.takeIf { it.isNotEmpty() } ?: FieldValue.delete()
+                data
             }
             "vehicles" -> {
                 val v = dao.getVehicleBySyncId(syncId) ?: return null
                 if (isInvalidDouble(v.currentMileage)) return null
-                mapOf("schemaVersion" to 1, "isDeleted" to v.isDeleted, 
+                val data = mutableMapOf<String, Any>(
+                    "schemaVersion" to 1, "isDeleted" to v.isDeleted,
                     "name" to v.name, "plateNumber" to v.plateNumber,
                     "type" to v.type, "currentMileage" to v.currentMileage,
                     "isPrimary" to v.isPrimary,
-                    "syncId" to v.syncId, "lastUpdated" to v.lastUpdated)
+                    "syncId" to v.syncId, "lastUpdated" to v.lastUpdated
+                )
+                data["oilChangeIntervalKm"] = v.oilChangeIntervalKm?.takeIf { it.isFinite() && it > 0 } ?: FieldValue.delete()
+                data["tokenTaxExpiry"] = v.tokenTaxExpiry?.takeIf { it > 0 } ?: FieldValue.delete()
+                data["fitnessExpiry"] = v.fitnessExpiry?.takeIf { it > 0 } ?: FieldValue.delete()
+                data["routePermitExpiry"] = v.routePermitExpiry?.takeIf { it > 0 } ?: FieldValue.delete()
+                data["insuranceExpiry"] = v.insuranceExpiry?.takeIf { it > 0 } ?: FieldValue.delete()
+                data
             }
             "settings" -> {
                 val settingsRepository = app.settingsRepository

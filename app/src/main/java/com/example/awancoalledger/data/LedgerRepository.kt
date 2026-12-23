@@ -151,9 +151,9 @@ class LedgerRepository(private val ledgerDao: LedgerDao) {
         data.stockEntries.orEmpty().forEach { ledgerDao.insertStockEntry(it) }
         data.notes.orEmpty().forEach { ledgerDao.insertNote(it) }
         data.folders.orEmpty().forEach { ledgerDao.insertFolder(it) }
+        data.vehicles.orEmpty().forEach { ledgerDao.insertVehicle(it) }
         data.fuelEntries.orEmpty().forEach { ledgerDao.insertFuelEntry(it) }
         data.maintenanceEntries.orEmpty().forEach { ledgerDao.insertMaintenanceEntry(it) }
-        data.vehicles.orEmpty().forEach { ledgerDao.insertVehicle(it) }
     }
 
     // Vehicle Tracking

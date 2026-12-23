@@ -3,7 +3,7 @@ package com.example.awancoalledger.data
 import android.content.Context
 import androidx.room.*
 
-@Database(entities = [Party::class, LedgerEntry::class, Payment::class, Expense::class, Reminder::class, ReminderList::class, Stock::class, StockEntry::class, Note::class, Folder::class, FuelEntry::class, MaintenanceEntry::class, Vehicle::class, AppNotification::class], version = 20, exportSchema = false)
+@Database(entities = [Party::class, LedgerEntry::class, Payment::class, Expense::class, Reminder::class, ReminderList::class, Stock::class, StockEntry::class, Note::class, Folder::class, FuelEntry::class, MaintenanceEntry::class, Vehicle::class, AppNotification::class], version = 24, exportSchema = false)
 @TypeConverters(Converters::class)
 abstract class LedgerDatabase : RoomDatabase() {
     abstract fun ledgerDao(): LedgerDao
@@ -56,6 +56,38 @@ abstract class LedgerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_20_21 = object : androidx.room.migration.Migration(20, 21) {
+            override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE fuel_entries ADD COLUMN tripFrom TEXT")
+                database.execSQL("ALTER TABLE fuel_entries ADD COLUMN tripTo TEXT")
+                database.execSQL("ALTER TABLE fuel_entries ADD COLUMN tripKm REAL")
+            }
+        }
+
+        val MIGRATION_21_22 = object : androidx.room.migration.Migration(21, 22) {
+            override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE vehicles ADD COLUMN oilChangeIntervalKm REAL")
+                database.execSQL("ALTER TABLE fuel_entries ADD COLUMN isFullTank INTEGER")
+            }
+        }
+
+        val MIGRATION_22_23 = object : androidx.room.migration.Migration(22, 23) {
+            override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE vehicles ADD COLUMN tokenTaxExpiry INTEGER")
+                database.execSQL("ALTER TABLE vehicles ADD COLUMN fitnessExpiry INTEGER")
+                database.execSQL("ALTER TABLE vehicles ADD COLUMN routePermitExpiry INTEGER")
+                database.execSQL("ALTER TABLE vehicles ADD COLUMN insuranceExpiry INTEGER")
+                database.execSQL("ALTER TABLE fuel_entries ADD COLUMN note TEXT")
+                database.execSQL("ALTER TABLE maintenance_entries ADD COLUMN note TEXT")
+            }
+        }
+
+        val MIGRATION_23_24 = object : androidx.room.migration.Migration(23, 24) {
+            override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE fuel_entries ADD COLUMN tripVia TEXT")
+            }
+        }
+
         fun getDatabase(context: Context): LedgerDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -63,7 +95,7 @@ abstract class LedgerDatabase : RoomDatabase() {
                     LedgerDatabase::class.java,
                     "ledger_database"
                 )
-                .addMigrations(MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20)
+                .addMigrations(MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24)
                 .build()
                 INSTANCE = instance
                 instance

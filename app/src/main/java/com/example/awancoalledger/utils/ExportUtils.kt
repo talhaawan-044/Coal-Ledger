@@ -701,9 +701,13 @@ object ExportUtils {
 
     // === KEEP ALL OTHER FUNCTIONS UNCHANGED ===
 
-    fun shareBackup(context: Context, json: String) {
+    fun shareBackup(
+        context: Context,
+        json: String,
+        ownerName: String = SettingsRepository(context).getOwnerName()
+    ) {
         try {
-            val fileName = "AwanCoalLedger_Backup_${System.currentTimeMillis()}.json"
+            val fileName = DataExchangeUtils.buildBackupFileName(context, ownerName)
             val file = File(context.cacheDir, fileName)
 
             FileOutputStream(file).use { out -> out.write(json.toByteArray()) }
@@ -716,7 +720,7 @@ object ExportUtils {
                         type = "application/json"
                         putExtra(Intent.EXTRA_STREAM, uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        putExtra(Intent.EXTRA_SUBJECT, "Day 2 Day Ledger Backup")
+                        putExtra(Intent.EXTRA_SUBJECT, fileName.removeSuffix(".json"))
                         putExtra(Intent.EXTRA_TEXT, "Here is your Ledger Data Backup file.")
                     }
 

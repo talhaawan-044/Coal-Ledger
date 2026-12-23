@@ -226,7 +226,10 @@ class AuthViewModel(
                 val json = DataExchangeUtils.serializeBackup(fullData)
                 
                 // Write to file and share via FileProvider (no size limit)
-                val fileName = "AwanCoalLedger_Backup_${System.currentTimeMillis()}.json"
+                val fileName = DataExchangeUtils.buildBackupFileName(
+                    context = context,
+                    ownerName = settingsRepository.getOwnerName()
+                )
                 val file = java.io.File(context.cacheDir, fileName)
                 file.writeText(json)
                 
@@ -237,7 +240,7 @@ class AuthViewModel(
                     type = "application/json"
                     putExtra(Intent.EXTRA_STREAM, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    putExtra(Intent.EXTRA_SUBJECT, "Awan Coal Ledger Backup")
+                    putExtra(Intent.EXTRA_SUBJECT, fileName.removeSuffix(".json"))
                     putExtra(Intent.EXTRA_TEXT, "Here is your complete Ledger Data Backup file.")
                 }
                 context.startActivity(Intent.createChooser(intent, "Export Ledger Data"))
@@ -256,12 +259,12 @@ class AuthViewModel(
                     repository.restoreData(backupData)
                     
                     // Restore settings if present
-                    backupData.settings.let { settings ->
+                    backupData.settings?.let { settings ->
                         settings["bizName"]?.let { settingsRepository.setBusinessName(it) }
                         settings["ownerName"]?.let { settingsRepository.setOwnerName(it) }
                         settings["bizPhone"]?.let { settingsRepository.setBusinessPhone(it) }
                         settings["bizAddress"]?.let { settingsRepository.setBusinessAddress(it) }
-                        settings["darkMode"]?.toBoolean()?.let { settingsRepository.setDarkMode(it) }
+                        settings["darkMode"]?.let { settingsRepository.setDarkMode(it.equals("true", ignoreCase = true)) }
                         settings["oilChangeInterval"]?.toIntOrNull()?.let { settingsRepository.setOilChangeInterval(it) }
                     }
                     
@@ -273,6 +276,10 @@ class AuthViewModel(
                     backupData.signatureBase64?.let { b64 ->
                         val sigUri = DataExchangeUtils.base64ToFile(context, b64, "signature.png")
                         sigUri?.let { settingsRepository.setSignatureUri(it.toString()) }
+                    }
+
+                    if (!firebaseManager.isAnonymous() && firebaseManager.getUserId() != null) {
+                        runCatching { syncManager.uploadAll() }
                     }
                     
                     onSuccess()
@@ -291,6 +298,9 @@ class AuthViewModel(
                 val backupData = DataExchangeUtils.deserializeBackup(json)
                 if (backupData != null) {
                     repository.restoreData(backupData)
+                    if (!firebaseManager.isAnonymous() && firebaseManager.getUserId() != null) {
+                        runCatching { syncManager.uploadAll() }
+                    }
                     onSuccess()
                 } else {
                     onError("Invalid Backup File")

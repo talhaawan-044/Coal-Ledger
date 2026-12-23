@@ -12,6 +12,7 @@
 /captures
 .externalNativeBuild
 .cxx
+
 local.properties
 
 # Custom ignores
@@ -19,6 +20,9 @@ local.properties
 .kotlin/
 Liquid_glass_implementation_blueprint.md
 send-apk.sh
+.agents
+AGENTS.*
+install-phone.sh
 
 
 # Signing keys

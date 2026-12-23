@@ -264,7 +264,12 @@ data class Vehicle(
     val isPrimary: Boolean = false,
     val syncId: String = java.util.UUID.randomUUID().toString(),
     val lastUpdated: Long = System.currentTimeMillis(),
-    val isDeleted: Boolean = false
+    val isDeleted: Boolean = false,
+    val oilChangeIntervalKm: Double? = null,
+    val tokenTaxExpiry: Long? = null,
+    val fitnessExpiry: Long? = null,
+    val routePermitExpiry: Long? = null,
+    val insuranceExpiry: Long? = null
 )
 @Entity(
     tableName = "fuel_entries",
@@ -279,7 +284,19 @@ data class FuelEntry(
     val date: Long = System.currentTimeMillis(),
     val syncId: String = java.util.UUID.randomUUID().toString(),
     val lastUpdated: Long = System.currentTimeMillis(),
-    val isDeleted: Boolean = false
+    val isDeleted: Boolean = false,
+    @androidx.room.Embedded val trip: FuelTrip? = null,
+    val isFullTank: Boolean? = null, // null or true = full tank; false = partial fill
+    val note: String? = null
+)
+
+fun FuelEntry.countsAsFullTank(): Boolean = isFullTank != false
+
+data class FuelTrip(
+    val tripFrom: String,
+    val tripTo: String,
+    val tripKm: Double,
+    val tripVia: String? = null
 )
 
 @Entity(
@@ -296,7 +313,8 @@ data class MaintenanceEntry(
     val date: Long = System.currentTimeMillis(),
     val syncId: String = java.util.UUID.randomUUID().toString(),
     val lastUpdated: Long = System.currentTimeMillis(),
-    val isDeleted: Boolean = false
+    val isDeleted: Boolean = false,
+    val note: String? = null
 )
 
 data class RecentActivity(

@@ -27,6 +27,9 @@ class SyncManager(
     private val scope = CoroutineScope(Dispatchers.IO)
     private val listeners = mutableListOf<com.google.firebase.firestore.ListenerRegistration>()
     private val syncMutex = kotlinx.coroutines.sync.Mutex()
+    private val pendingFuelEntries = mutableMapOf<String, MutableMap<String, Map<String, Any>>>()
+    private val pendingMaintenanceEntries = mutableMapOf<String, MutableMap<String, Map<String, Any>>>()
+    @Volatile private var activeSyncGeneration: Long = 0L
 
     private val _syncErrors = kotlinx.coroutines.flow.MutableSharedFlow<String>(replay = 1, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
     val syncErrors: kotlinx.coroutines.flow.SharedFlow<String> = _syncErrors
@@ -46,6 +49,7 @@ class SyncManager(
     fun startSync() {
         stopSync() // Clear existing listeners to prevent duplicates
         val userId = firebaseManager.getUserId() ?: return
+        val generation = activeSyncGeneration
 
         // --- 1. Parties ---
         listenToCollection(userId, "parties") { changes ->
@@ -495,74 +499,9 @@ class SyncManager(
         }
             }
 
-        listenToCollection(userId, "fuel_entries") { changes ->
-                syncMutex.withLock {
-                    changes.forEach { change ->
-                    val data = change.document.data
-                    val type = change.type
-                    val syncId = data["syncId"] as? String ?: return@forEach
-
-                    if (type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
-                        dao.getFuelEntryBySyncId(syncId)?.let { dao.hardDeleteFuelEntry(it) }
-                        return@forEach
-                    }
-
-                    val lastUpdated = data["lastUpdated"] as? Long ?: 0L
-                    val local = dao.getFuelEntryBySyncId(syncId)
-                    if (local == null || lastUpdated > local.lastUpdated) {
-                        val vehicleSyncId = data["vehicleSyncId"] as? String ?: ""
-                        val vehicleId = if (vehicleSyncId.isNotBlank()) dao.getVehicleBySyncId(vehicleSyncId)?.id ?: 1 else 1
-                        
-                        val mileage = (data["mileage"] as? Double) ?: (data["mileage"] as? Long)?.toDouble() ?: 0.0
-                        val liters = (data["liters"] as? Double) ?: (data["liters"] as? Long)?.toDouble() ?: 0.0
-                        val amount = (data["amount"] as? Double) ?: (data["amount"] as? Long)?.toDouble() ?: 0.0
-                        if (isInvalidDouble(mileage, "Fuel Entry") || isInvalidDouble(liters, "Fuel Entry") || isInvalidDouble(amount, "Fuel Entry")) return@forEach
-                        dao.insertFuelEntry(FuelEntry(
-                            id = local?.id ?: 0,
-                            vehicleId = vehicleId,
-                            mileage = mileage, liters = liters, amount = amount,
-                            date = (data["date"] as? Long) ?: 0L, syncId = syncId, lastUpdated = lastUpdated, isDeleted = data["isDeleted"] as? Boolean ?: false
-                        ))
-                    }
-                }
-        }
-            }
-
-        listenToCollection(userId, "maintenance_entries") { changes ->
-                syncMutex.withLock {
-                    changes.forEach { change ->
-                    val data = change.document.data
-                    val type = change.type
-                    val syncId = data["syncId"] as? String ?: return@forEach
-
-                    if (type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
-                        dao.getMaintenanceEntryBySyncId(syncId)?.let { dao.hardDeleteMaintenanceEntry(it) }
-                        return@forEach
-                    }
-
-                    val lastUpdated = data["lastUpdated"] as? Long ?: 0L
-                    val local = dao.getMaintenanceEntryBySyncId(syncId)
-                    if (local == null || lastUpdated > local.lastUpdated) {
-                        val vehicleSyncId = data["vehicleSyncId"] as? String ?: ""
-                        val vehicleId = if (vehicleSyncId.isNotBlank()) dao.getVehicleBySyncId(vehicleSyncId)?.id ?: 1 else 1
-                        
-                        val mileage = (data["mileage"] as? Double) ?: (data["mileage"] as? Long)?.toDouble() ?: 0.0
-                        val cost = (data["cost"] as? Double) ?: (data["cost"] as? Long)?.toDouble() ?: 0.0
-                        if (isInvalidDouble(mileage, "Maintenance") || isInvalidDouble(cost, "Maintenance")) return@forEach
-                        dao.insertMaintenanceEntry(MaintenanceEntry(
-                            id = local?.id ?: 0,
-                            vehicleId = vehicleId,
-                            mileage = mileage, cost = cost, description = data["description"] as? String ?: "",
-                            type = data["type"] as? String ?: "OIL_CHANGE", date = (data["date"] as? Long) ?: 0L,
-                            syncId = syncId, lastUpdated = lastUpdated, isDeleted = data["isDeleted"] as? Boolean ?: false
-                        ))
-                    }
-                }
-        }
-            }
-
         listenToCollection(userId, "vehicles") { changes ->
                 syncMutex.withLock {
+                    if (generation != activeSyncGeneration) return@withLock
                     changes.forEach { change ->
                     val data = change.document.data
                     val type = change.type
@@ -570,35 +509,269 @@ class SyncManager(
 
                     if (type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
                         dao.getVehicleBySyncId(syncId)?.let { dao.hardDeleteVehicle(it) }
+                        pendingFuelEntries.remove(syncId)
+                        pendingMaintenanceEntries.remove(syncId)
                         return@forEach
                     }
 
-                    val lastUpdated = data["lastUpdated"] as? Long ?: 0L
+                    val lastUpdated = (data["lastUpdated"] as? Number)?.toLong() ?: 0L
                     val local = dao.getVehicleBySyncId(syncId)
-                    if (local == null || lastUpdated > local.lastUpdated) {
-                        val mileage = (data["currentMileage"] as? Double) ?: (data["currentMileage"] as? Long)?.toDouble() ?: 0.0
-                        if (isInvalidDouble(mileage, "Vehicle")) return@forEach
-                        dao.insertVehicle(Vehicle(
-                            id = local?.id ?: 0,
-                            name = data["name"] as? String ?: "", plateNumber = data["plateNumber"] as? String ?: "",
-                            type = data["type"] as? String ?: "TRUCK", currentMileage = mileage,
-                            isPrimary = data["isPrimary"] as? Boolean ?: false,
-                            syncId = syncId, lastUpdated = lastUpdated, isDeleted = data["isDeleted"] as? Boolean ?: false
-                        ))
+                    val resolvedVehicleId = if (local == null || lastUpdated > local.lastUpdated) {
+                        val vehicle = vehicleFromFirestore(syncId, data, local?.id ?: 0) ?: return@forEach
+                        val insertedId = dao.insertVehicle(vehicle)
+                        local?.id ?: insertedId.toInt()
+                    } else {
+                        local.id
                     }
+                    flushPendingEntriesForVehicle(syncId, resolvedVehicleId)
                 }
         }
     }
 
+        listenToCollection(
+            userId = userId,
+            collectionName = "fuel_entries",
+            beforeTransaction = { changes -> prefetchMissingVehicles(userId, generation, changes) }
+        ) { changes ->
+                syncMutex.withLock {
+                    if (generation != activeSyncGeneration) return@withLock
+                    changes.forEach { change ->
+                    val data = change.document.data
+                    val type = change.type
+                    val syncId = data["syncId"] as? String ?: return@forEach
+
+                    if (type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
+                        dao.getFuelEntryBySyncId(syncId)?.let { dao.hardDeleteFuelEntry(it) }
+                        removePendingEntry(pendingFuelEntries, syncId)
+                        return@forEach
+                    }
+
+                    val lastUpdated = (data["lastUpdated"] as? Number)?.toLong() ?: 0L
+                    val local = dao.getFuelEntryBySyncId(syncId)
+                    if (local == null || lastUpdated > local.lastUpdated) {
+                        val vehicleSyncId = data["vehicleSyncId"] as? String ?: ""
+                        val vehicleId = if (vehicleSyncId.isBlank()) {
+                            1 // Legacy docs before multi-vehicle sync
+                        } else {
+                            dao.getVehicleBySyncId(vehicleSyncId)?.id
+                        }
+                        if (vehicleId == null) {
+                            Log.w("SyncManager", "Deferring fuel_entry $syncId until vehicle $vehicleSyncId is available")
+                            pendingFuelEntries.getOrPut(vehicleSyncId) { mutableMapOf() }[syncId] = data
+                            return@forEach
+                        }
+                        upsertFuelEntryFromFirestore(syncId, vehicleId, data, local?.id ?: 0, lastUpdated)
+                    }
+                }
+        }
+            }
+
+        listenToCollection(
+            userId = userId,
+            collectionName = "maintenance_entries",
+            beforeTransaction = { changes -> prefetchMissingVehicles(userId, generation, changes) }
+        ) { changes ->
+                syncMutex.withLock {
+                    if (generation != activeSyncGeneration) return@withLock
+                    changes.forEach { change ->
+                    val data = change.document.data
+                    val type = change.type
+                    val syncId = data["syncId"] as? String ?: return@forEach
+
+                    if (type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
+                        dao.getMaintenanceEntryBySyncId(syncId)?.let { dao.hardDeleteMaintenanceEntry(it) }
+                        removePendingEntry(pendingMaintenanceEntries, syncId)
+                        return@forEach
+                    }
+
+                    val lastUpdated = (data["lastUpdated"] as? Number)?.toLong() ?: 0L
+                    val local = dao.getMaintenanceEntryBySyncId(syncId)
+                    if (local == null || lastUpdated > local.lastUpdated) {
+                        val vehicleSyncId = data["vehicleSyncId"] as? String ?: ""
+                        val vehicleId = if (vehicleSyncId.isBlank()) {
+                            1 // Legacy docs before multi-vehicle sync
+                        } else {
+                            dao.getVehicleBySyncId(vehicleSyncId)?.id
+                        }
+                        if (vehicleId == null) {
+                            Log.w("SyncManager", "Deferring maintenance_entry $syncId until vehicle $vehicleSyncId is available")
+                            pendingMaintenanceEntries.getOrPut(vehicleSyncId) { mutableMapOf() }[syncId] = data
+                            return@forEach
+                        }
+                        upsertMaintenanceEntryFromFirestore(syncId, vehicleId, data, local?.id ?: 0, lastUpdated)
+                    }
+                }
+        }
+            }
+
+    }
+
+    private suspend fun upsertFuelEntryFromFirestore(
+        syncId: String,
+        vehicleId: Int,
+        data: Map<String, Any>,
+        localId: Int,
+        lastUpdated: Long
+    ) {
+        val mileage = (data["mileage"] as? Double) ?: (data["mileage"] as? Long)?.toDouble() ?: 0.0
+        val liters = (data["liters"] as? Double) ?: (data["liters"] as? Long)?.toDouble() ?: 0.0
+        val amount = (data["amount"] as? Double) ?: (data["amount"] as? Long)?.toDouble() ?: 0.0
+        if (isInvalidDouble(mileage, "Fuel Entry") || isInvalidDouble(liters, "Fuel Entry") || isInvalidDouble(amount, "Fuel Entry")) return
+        val from = data["tripFrom"] as? String
+        val to = data["tripTo"] as? String
+        val km = (data["tripKm"] as? Number)?.toDouble()
+        val via = (data["tripVia"] as? String)?.takeIf { it.isNotBlank() }
+        dao.insertFuelEntry(FuelEntry(
+            trip = if (!from.isNullOrBlank() && !to.isNullOrBlank() && km != null && km.isFinite() && km > 0)
+                FuelTrip(from, to, km, via) else null,
+            id = localId,
+            vehicleId = vehicleId,
+            mileage = mileage, liters = liters, amount = amount,
+            date = (data["date"] as? Number)?.toLong() ?: 0L, syncId = syncId, lastUpdated = lastUpdated, isDeleted = data["isDeleted"] as? Boolean ?: false,
+            isFullTank = data["isFullTank"] as? Boolean,
+            note = (data["note"] as? String)?.takeIf { it.isNotBlank() }
+        ))
+    }
+
+    private suspend fun upsertMaintenanceEntryFromFirestore(
+        syncId: String,
+        vehicleId: Int,
+        data: Map<String, Any>,
+        localId: Int,
+        lastUpdated: Long
+    ) {
+        val mileage = (data["mileage"] as? Double) ?: (data["mileage"] as? Long)?.toDouble() ?: 0.0
+        val cost = (data["cost"] as? Double) ?: (data["cost"] as? Long)?.toDouble() ?: 0.0
+        if (isInvalidDouble(mileage, "Maintenance") || isInvalidDouble(cost, "Maintenance")) return
+        dao.insertMaintenanceEntry(MaintenanceEntry(
+            id = localId,
+            vehicleId = vehicleId,
+            mileage = mileage, cost = cost, description = data["description"] as? String ?: "",
+            type = data["type"] as? String ?: "OIL_CHANGE", date = (data["date"] as? Number)?.toLong() ?: 0L,
+            syncId = syncId, lastUpdated = lastUpdated, isDeleted = data["isDeleted"] as? Boolean ?: false,
+            note = (data["note"] as? String)?.takeIf { it.isNotBlank() }
+        ))
+    }
+
+    private suspend fun flushPendingEntriesForVehicle(vehicleSyncId: String, vehicleId: Int) {
+        pendingFuelEntries.remove(vehicleSyncId)?.forEach { (entrySyncId, data) ->
+            val lastUpdated = (data["lastUpdated"] as? Number)?.toLong() ?: 0L
+            val local = dao.getFuelEntryBySyncId(entrySyncId)
+            if (local == null || lastUpdated > local.lastUpdated) {
+                upsertFuelEntryFromFirestore(entrySyncId, vehicleId, data, local?.id ?: 0, lastUpdated)
+            }
+        }
+        pendingMaintenanceEntries.remove(vehicleSyncId)?.forEach { (entrySyncId, data) ->
+            val lastUpdated = (data["lastUpdated"] as? Number)?.toLong() ?: 0L
+            val local = dao.getMaintenanceEntryBySyncId(entrySyncId)
+            if (local == null || lastUpdated > local.lastUpdated) {
+                upsertMaintenanceEntryFromFirestore(entrySyncId, vehicleId, data, local?.id ?: 0, lastUpdated)
+            }
+        }
+    }
+
+    private fun removePendingEntry(
+        pendingMap: MutableMap<String, MutableMap<String, Map<String, Any>>>,
+        entrySyncId: String
+    ) {
+        val iterator = pendingMap.iterator()
+        while (iterator.hasNext()) {
+            val map = iterator.next().value
+            map.remove(entrySyncId)
+            if (map.isEmpty()) iterator.remove()
+        }
+    }
+
+    private fun vehicleFromFirestore(syncId: String, data: Map<String, Any>, localId: Int): Vehicle? {
+        val mileage = (data["currentMileage"] as? Double) ?: (data["currentMileage"] as? Long)?.toDouble() ?: 0.0
+        if (isInvalidDouble(mileage, "Vehicle")) return null
+        val customOilInterval = (data["oilChangeIntervalKm"] as? Number)?.toDouble()
+            ?.takeIf { it.isFinite() && it > 0 }
+        return Vehicle(
+            id = localId,
+            name = data["name"] as? String ?: "",
+            plateNumber = data["plateNumber"] as? String ?: "",
+            type = data["type"] as? String ?: "TRUCK",
+            currentMileage = mileage,
+            isPrimary = data["isPrimary"] as? Boolean ?: false,
+            syncId = syncId,
+            lastUpdated = (data["lastUpdated"] as? Number)?.toLong() ?: 0L,
+            isDeleted = data["isDeleted"] as? Boolean ?: false,
+            oilChangeIntervalKm = customOilInterval,
+            tokenTaxExpiry = (data["tokenTaxExpiry"] as? Number)?.toLong()?.takeIf { it > 0 },
+            fitnessExpiry = (data["fitnessExpiry"] as? Number)?.toLong()?.takeIf { it > 0 },
+            routePermitExpiry = (data["routePermitExpiry"] as? Number)?.toLong()?.takeIf { it > 0 },
+            insuranceExpiry = (data["insuranceExpiry"] as? Number)?.toLong()?.takeIf { it > 0 }
+        )
+    }
+
+    private suspend fun prefetchMissingVehicles(
+        userId: String,
+        generation: Long,
+        changes: List<com.google.firebase.firestore.DocumentChange>
+    ) {
+        if (generation != activeSyncGeneration) return
+        val missingSyncIds = changes
+            .filter { it.type != com.google.firebase.firestore.DocumentChange.Type.REMOVED }
+            .mapNotNull { (it.document.data["vehicleSyncId"] as? String)?.takeIf { id -> id.isNotBlank() } }
+            .distinct()
+            .filter { dao.getVehicleBySyncId(it) == null }
+
+        if (missingSyncIds.isEmpty()) return
+
+        // Network fetches run OUTSIDE database.withTransaction and syncMutex
+        val fetchedVehicles = mutableListOf<Pair<String, Map<String, Any>>>()
+        for (vehicleSyncId in missingSyncIds) {
+            if (generation != activeSyncGeneration) return
+            try {
+                val vehicleDoc = firestore.collection("users").document(userId)
+                    .collection("vehicles").document(vehicleSyncId).get().await()
+                val vData = vehicleDoc.takeIf { it.exists() }?.data ?: continue
+                fetchedVehicles.add(vehicleSyncId to vData)
+            } catch (e: Exception) {
+                Log.w("SyncManager", "Failed to prefetch missing vehicle $vehicleSyncId (will retry when listener delivers it)", e)
+            }
+        }
+
+        if (fetchedVehicles.isEmpty() || generation != activeSyncGeneration) return
+
+        syncMutex.withLock {
+            if (generation != activeSyncGeneration) return@withLock
+            database.withTransaction {
+                fetchedVehicles.forEach { (vehicleSyncId, vData) ->
+                    val existing = dao.getVehicleBySyncId(vehicleSyncId)
+                    if (existing == null) {
+                        val vehicle = vehicleFromFirestore(vehicleSyncId, vData, localId = 0) ?: return@forEach
+                        val insertedId = dao.insertVehicle(vehicle).toInt()
+                        flushPendingEntriesForVehicle(vehicleSyncId, insertedId)
+                    } else {
+                        flushPendingEntriesForVehicle(vehicleSyncId, existing.id)
+                    }
+                }
+            }
+        }
     }
 
     fun stopSync() {
+        activeSyncGeneration++
         listeners.forEach { it.remove() }
         listeners.clear()
+        scope.launch {
+            syncMutex.withLock {
+                pendingFuelEntries.clear()
+                pendingMaintenanceEntries.clear()
+            }
+        }
     }
 
 
-    private fun listenToCollection(userId: String, collectionName: String, onUpdate: suspend (List<com.google.firebase.firestore.DocumentChange>) -> Unit) {
+    private fun listenToCollection(
+        userId: String,
+        collectionName: String,
+        beforeTransaction: (suspend (List<com.google.firebase.firestore.DocumentChange>) -> Unit)? = null,
+        onUpdate: suspend (List<com.google.firebase.firestore.DocumentChange>) -> Unit
+    ) {
+        val generation = activeSyncGeneration
         val listener = firestore.collection("users").document(userId).collection(collectionName)
             .addSnapshotListener { snapshot, e ->
                 if (e != null) {
@@ -607,6 +780,9 @@ class SyncManager(
                 }
                 snapshot?.documentChanges?.let { changes ->
                     scope.launch {
+                        if (generation != activeSyncGeneration) return@launch
+                        beforeTransaction?.invoke(changes)
+                        if (generation != activeSyncGeneration) return@launch
                         database.withTransaction {
                             onUpdate(changes)
                         }
@@ -673,14 +849,14 @@ class SyncManager(
         }
 
         try {
+            val allVehicles = dao.getAllVehiclesList()
+            allVehicles.forEach { uploadVehicleInternal(userId, it) }
+
             val allFuel = dao.getAllFuelEntriesList()
             allFuel.forEach { uploadFuelEntryInternal(userId, it) }
             
             val allMaintenance = dao.getAllMaintenanceEntriesList()
             allMaintenance.forEach { uploadMaintenanceEntryInternal(userId, it) }
-            
-            val allVehicles = dao.getAllVehiclesList()
-            allVehicles.forEach { uploadVehicleInternal(userId, it) }
 
             uploadSettingsInternal(userId)
             
@@ -910,30 +1086,49 @@ class SyncManager(
     private suspend fun uploadFuelEntryInternal(userId: String, entry: FuelEntry) {
         if (isInvalidDouble(entry.mileage, "Fuel Entry") || isInvalidDouble(entry.liters, "Fuel Entry") || isInvalidDouble(entry.amount, "Fuel Entry")) return
         val vehicleSyncId = dao.getVehicleById(entry.vehicleId)?.syncId ?: ""
-        uploadEntity(userId, "fuel_entries", entry.syncId, mapOf<String, Any>("schemaVersion" to 1, "isDeleted" to entry.isDeleted, 
+        val data = mutableMapOf<String, Any>(
+            "schemaVersion" to 1, "isDeleted" to entry.isDeleted,
             "vehicleSyncId" to vehicleSyncId,
             "mileage" to entry.mileage, "liters" to entry.liters, "amount" to entry.amount,
+            "tripFrom" to entry.trip?.tripFrom.orEmpty(), "tripTo" to entry.trip?.tripTo.orEmpty(),
+            "tripKm" to (entry.trip?.tripKm ?: 0.0),
+            "tripVia" to entry.trip?.tripVia.orEmpty(),
+            "isFullTank" to entry.countsAsFullTank(),
             "date" to entry.date, "syncId" to entry.syncId, "lastUpdated" to entry.lastUpdated
-        ))
+        )
+        entry.note?.trim()?.takeIf { it.isNotEmpty() }?.let { data["note"] = it }
+        uploadEntity(userId, "fuel_entries", entry.syncId, data)
     }
 
     private suspend fun uploadMaintenanceEntryInternal(userId: String, entry: MaintenanceEntry) {
         if (isInvalidDouble(entry.mileage, "Maintenance") || isInvalidDouble(entry.cost, "Maintenance")) return
         val vehicleSyncId = dao.getVehicleById(entry.vehicleId)?.syncId ?: ""
-        uploadEntity(userId, "maintenance_entries", entry.syncId, mapOf<String, Any>("schemaVersion" to 1, "isDeleted" to entry.isDeleted, 
+        val data = mutableMapOf<String, Any>(
+            "schemaVersion" to 1, "isDeleted" to entry.isDeleted,
             "vehicleSyncId" to vehicleSyncId,
             "mileage" to entry.mileage, "cost" to entry.cost, "description" to entry.description,
             "type" to entry.type, "date" to entry.date, "syncId" to entry.syncId, "lastUpdated" to entry.lastUpdated
-        ))
+        )
+        entry.note?.trim()?.takeIf { it.isNotEmpty() }?.let { data["note"] = it }
+        uploadEntity(userId, "maintenance_entries", entry.syncId, data)
     }
 
     private suspend fun uploadVehicleInternal(userId: String, vehicle: Vehicle) {
-        uploadEntity(userId, "vehicles", vehicle.syncId, mapOf<String, Any>("schemaVersion" to 1, "isDeleted" to vehicle.isDeleted, 
+        val data = mutableMapOf<String, Any>(
+            "schemaVersion" to 1, "isDeleted" to vehicle.isDeleted,
             "name" to vehicle.name, "plateNumber" to vehicle.plateNumber,
             "type" to vehicle.type, "currentMileage" to vehicle.currentMileage,
             "isPrimary" to vehicle.isPrimary,
             "syncId" to vehicle.syncId, "lastUpdated" to vehicle.lastUpdated
-        ))
+        )
+        vehicle.oilChangeIntervalKm?.takeIf { it.isFinite() && it > 0 }?.let {
+            data["oilChangeIntervalKm"] = it
+        }
+        vehicle.tokenTaxExpiry?.takeIf { it > 0 }?.let { data["tokenTaxExpiry"] = it }
+        vehicle.fitnessExpiry?.takeIf { it > 0 }?.let { data["fitnessExpiry"] = it }
+        vehicle.routePermitExpiry?.takeIf { it > 0 }?.let { data["routePermitExpiry"] = it }
+        vehicle.insuranceExpiry?.takeIf { it > 0 }?.let { data["insuranceExpiry"] = it }
+        uploadEntity(userId, "vehicles", vehicle.syncId, data)
     }
 
     private suspend fun uploadEntity(userId: String, collection: String, syncId: String, data: Map<String, Any>) {

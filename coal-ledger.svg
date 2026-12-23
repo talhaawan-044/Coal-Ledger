@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
+  <title>Coal Ledger</title>
+  <path fill="#FFF5DF" d="M44 0H84C98 0 105 0 113 5C117 7.5 120.5 11 123 15C128 23 128 30 128 44V84C128 98 128 105 123 113C120.5 117 117 120.5 113 123C105 128 98 128 84 128H44C30 128 23 128 15 123C11 120.5 7.5 117 5 113C0 105 0 98 0 84V44C0 30 0 23 5 15C7.5 11 11 7.5 15 5C23 0 30 0 44 0Z"/>
+  <g id="ledger" transform="matrix(1 -.2 0 1 0 11)">
+    <path fill="#19191B" d="M30 40C30 30 35 25 45 25H89Q98 25 98 34V79Q98 83 94 83H45A6.5 6.5 0 0 0 45 96H94A4 4 0 0 1 94 104H45C36 104 30 98 30 89Z"/>
+    <path id="coal" fill="#313135" d="M30 89V75L51 63L64 67L75 53L87 50L98 64V79Q98 83 94 83H45Q34 83 30 89Z"/>
+    <path fill="#222225" d="M51 63L64 67L72 83H44Z M87 50L98 64V79Q98 83 94 83H78Z"/>
+    <path fill="#46464B" d="M64 67L75 53L87 50L80 60Z"/>
+    <path fill="none" stroke="#FFF5DF" stroke-width="6.5" stroke-linecap="round" d="M47 41H76M47 53H61"/>
+    <path id="bookmark" fill="#FF6028" d="M68 88H83V112L75.5 106L68 112Z"/>
+  </g>
+</svg>
