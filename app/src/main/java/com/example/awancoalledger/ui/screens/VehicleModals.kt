@@ -1,11 +1,15 @@
 package com.example.awancoalledger.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -89,115 +93,244 @@ fun AddVehicleModal(
             onDismissRequest = onDismiss,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             dragHandle = { BottomSheetDefaults.DragHandle() },
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = MaterialTheme.colorScheme.background
     ) {
         Column(
-                modifier = Modifier.fillMaxWidth().imePadding().padding(horizontal = 24.dp)
+                modifier = Modifier.fillMaxWidth().imePadding().padding(horizontal = 18.dp)
         ) {
-            Text("Add New Vehicle", fontSize = 28.sp, fontWeight = FontWeight.Black)
-            Spacer(modifier = Modifier.height(20.dp))
+            // iOS-style sheet header
+            Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                        modifier = Modifier.size(40.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                            imageVector = vehicleTypeIcon(type),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                            "New Vehicle",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                            "Add a truck, car, or bike to Garage",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Surface(
+                        onClick = onDismiss,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                                Icons.Outlined.Close,
+                                contentDescription = "Close",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
 
             Column(
                     modifier =
                             Modifier.weight(1f, fill = false)
                                     .nestedScroll(BlockSheetDismissScroll)
                                     .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text("Vehicle Nickname (e.g. Blue Hino)") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        isError = attemptedSave && name.isBlank(),
-                        supportingText =
-                                if (attemptedSave && name.isBlank()) ({ Text("Enter a vehicle nickname.") })
-                                else null,
-                        modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                        value = plate,
-                        onValueChange = { plate = it },
-                        label = { Text("Plate Number") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        isError = attemptedSave && plate.isBlank(),
-                        supportingText =
-                                if (attemptedSave && plate.isBlank()) ({ Text("Enter a plate number.") })
-                                else null,
-                        modifier = Modifier.fillMaxWidth()
-                )
-                EntryNumberField(
-                        label = "Initial Odometer (km)",
-                        value = mileage,
-                        onChange = { mileage = it },
-                        invalid = attemptedSave && parsedMileage == null,
-                        error = "Enter a valid odometer reading."
-                )
-                EntryNumberField(
-                        label = "Oil change interval (km, optional)",
-                        value = oilIntervalText,
-                        onChange = { oilIntervalText = it },
-                        invalid = attemptedSave && invalidOilInterval,
-                        error = "Enter a positive number of km.",
-                        hint = "Leave blank to use default (%,.0f km).".format(defaultOilInterval)
-                )
-
+                // Vehicle type segmented control + identity card
                 Surface(
-                        onClick = { isPrimary = !isPrimary },
-                        color =
-                                if (isPrimary) MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                        shape = RoundedCornerShape(16.dp),
-                        border =
-                                if (isPrimary) BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
-                                else null
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surface
                 ) {
-                    Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().padding(16.dp)
+                    Column(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Checkbox(
-                                checked = isPrimary,
-                                onCheckedChange = { isPrimary = it },
-                                colors =
-                                        CheckboxDefaults.colors(
-                                                checkedColor = MaterialTheme.colorScheme.primary
+                        Row(
+                                modifier = Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MaterialTheme.colorScheme.background)
+                                        .padding(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf(
+                                    Triple("TRUCK", "Truck", Icons.Outlined.LocalShipping),
+                                    Triple("CAR", "Car", Icons.Outlined.DirectionsCar),
+                                    Triple("BIKE", "Bike", Icons.Outlined.TwoWheeler)
+                            ).forEach { (code, label, icon) ->
+                                val selected = type == code
+                                Surface(
+                                        onClick = { type = code },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(11.dp),
+                                        color =
+                                                if (selected) MaterialTheme.colorScheme.surface
+                                                else androidx.compose.ui.graphics.Color.Transparent,
+                                        border =
+                                                if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                                                else null
+                                ) {
+                                    Row(
+                                            modifier = Modifier.padding(vertical = 9.dp, horizontal = 6.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                                imageVector = icon,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                                tint =
+                                                        if (selected) MaterialTheme.colorScheme.primary
+                                                        else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                                label,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color =
+                                                        if (selected) MaterialTheme.colorScheme.onSurface
+                                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                                value = name,
+                                onValueChange = { name = it },
+                                label = { Text("Nickname (e.g. Blue Hino)") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                isError = attemptedSave && name.isBlank(),
+                                supportingText =
+                                        if (attemptedSave && name.isBlank()) ({ Text("Enter a vehicle nickname.") })
+                                        else null,
+                                modifier = Modifier.fillMaxWidth()
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Set as Primary Vehicle", fontWeight = FontWeight.Bold)
+                        OutlinedTextField(
+                                value = plate,
+                                onValueChange = { plate = it },
+                                label = { Text("Plate number") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                isError = attemptedSave && plate.isBlank(),
+                                supportingText =
+                                        if (attemptedSave && plate.isBlank()) ({ Text("Enter a plate number.") })
+                                        else null,
+                                modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                        "VEHICLE TYPE",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Black,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TypeButton(
-                            "TRUCK",
-                            Icons.Outlined.LocalShipping,
-                            type == "TRUCK",
-                            Modifier.weight(1f)
-                    ) { type = "TRUCK" }
-                    TypeButton(
-                            "CAR",
-                            Icons.Outlined.DirectionsCar,
-                            type == "CAR",
-                            Modifier.weight(1f)
-                    ) { type = "CAR" }
-                    TypeButton(
-                            "BIKE",
-                            Icons.Outlined.TwoWheeler,
-                            type == "BIKE",
-                            Modifier.weight(1f)
-                    ) { type = "BIKE" }
+                // Odometer & Service group
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                            "ODOMETER & SERVICE",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp)
+                    )
+                    Surface(
+                            shape = RoundedCornerShape(22.dp),
+                            color = MaterialTheme.colorScheme.surface
+                    ) {
+                        Column(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            EntryNumberField(
+                                    label = "Initial odometer (km)",
+                                    value = mileage,
+                                    onChange = { mileage = it },
+                                    invalid = attemptedSave && parsedMileage == null,
+                                    error = "Enter a valid odometer reading."
+                            )
+                            EntryNumberField(
+                                    label = "Oil change interval (km, optional)",
+                                    value = oilIntervalText,
+                                    onChange = { oilIntervalText = it },
+                                    invalid = attemptedSave && invalidOilInterval,
+                                    error = "Enter a positive number of km."
+                            )
+                        }
+                    }
+                    Text(
+                            "Leave oil interval blank to use the default (%,.0f km).".format(defaultOilInterval),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                    )
                 }
+
+                // Primary vehicle toggle group
+                Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surface
+                ) {
+                    Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                                    .clickable { isPrimary = !isPrimary }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    ) {
+                        Box(
+                                modifier = Modifier.size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                                if (isPrimary) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                                else MaterialTheme.colorScheme.background
+                                        ),
+                                contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                    imageVector = if (isPrimary) Icons.Outlined.Star else Icons.Outlined.StarBorder,
+                                    contentDescription = null,
+                                    tint = if (isPrimary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                    "Primary vehicle",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                    "Selected first when opening Garage",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                                checked = isPrimary,
+                                onCheckedChange = { isPrimary = it }
+                        )
+                    }
+                }
+
+                // Document reminders group
                 DocumentExpirySection(
                         tokenTaxExpiry = tokenTaxExpiry,
                         fitnessExpiry = fitnessExpiry,
@@ -233,13 +366,14 @@ fun AddVehicleModal(
                         }
                     },
                     modifier =
-                            Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 28.dp).height(56.dp),
-                    shape = RoundedCornerShape(16.dp),
+                            Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 26.dp).height(54.dp),
+                    shape = RoundedCornerShape(50),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
                     colors =
                             ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.primary
                             )
-            ) { Text("Add Vehicle", fontSize = 17.sp, fontWeight = FontWeight.Bold) }
+            ) { Text("Add Vehicle", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
         }
     }
 }
@@ -472,8 +606,8 @@ private fun DocumentExpirySection(
         onRoutePermitChange: (Long?) -> Unit,
         onInsuranceChange: (Long?) -> Unit
 ) {
-    val hasAnyDate =
-            listOf(tokenTaxExpiry, fitnessExpiry, routePermitExpiry, insuranceExpiry).any { it != null }
+    val setCount = listOf(tokenTaxExpiry, fitnessExpiry, routePermitExpiry, insuranceExpiry).count { it != null }
+    val hasAnyDate = setCount > 0
     var expanded by remember(tokenTaxExpiry, fitnessExpiry, routePermitExpiry, insuranceExpiry) {
         mutableStateOf(hasAnyDate)
     }
@@ -481,40 +615,70 @@ private fun DocumentExpirySection(
     val dateFormatter = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
 
     Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)) {
+        Column(Modifier.fillMaxWidth()) {
             Row(
                     Modifier.fillMaxWidth()
                             .clickable { expanded = !expanded }
-                            .heightIn(min = 44.dp),
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                        Icons.Outlined.Description,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                        "Document reminders (optional)",
-                        Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                )
+                Box(
+                        modifier = Modifier.size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                            Icons.Outlined.Description,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                            "Document reminders",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                            if (setCount > 0) "$setCount expiry date${if (setCount == 1) "" else "s"} set"
+                            else "Optional expiry alerts",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (setCount > 0) {
+                    Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                    ) {
+                        Text(
+                                "$setCount",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                }
                 Icon(
                         if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                         contentDescription = if (expanded) "Collapse" else "Expand",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            if (expanded) {
-                Column(
-                        Modifier.padding(bottom = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+            AnimatedVisibility(
+                    visible = expanded,
+                    enter = expandVertically(),
+                    exit = shrinkVertically()
+            ) {
+                Column(Modifier.fillMaxWidth()) {
                     val items =
                             listOf(
                                     Triple("TOKEN", "Token tax", tokenTaxExpiry),
@@ -522,26 +686,37 @@ private fun DocumentExpirySection(
                                     Triple("PERMIT", "Route permit", routePermitExpiry),
                                     Triple("INSURANCE", "Insurance", insuranceExpiry)
                             )
-                    items.forEach { (key, label, value) ->
+                    items.forEachIndexed { idx, (key, label, value) ->
+                        HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        )
                         Row(
                                 Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(MaterialTheme.colorScheme.surface)
                                         .clickable { activePicker = key }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
-                                Text(
-                                        value?.let { dateFormatter.format(Date(it)) } ?: "Not set",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color =
-                                                if (value != null) MaterialTheme.colorScheme.primary
-                                                else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            Text(
+                                    label,
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                            )
                             if (value != null) {
+                                Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                ) {
+                                    Text(
+                                            dateFormatter.format(Date(value)),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Spacer(Modifier.width(4.dp))
                                 IconButton(
                                         onClick = {
                                             when (key) {
@@ -551,7 +726,7 @@ private fun DocumentExpirySection(
                                                 "INSURANCE" -> onInsuranceChange(null)
                                             }
                                         },
-                                        modifier = Modifier.size(32.dp)
+                                        modifier = Modifier.size(28.dp)
                                 ) {
                                     Icon(
                                             Icons.Outlined.Close,
@@ -561,8 +736,15 @@ private fun DocumentExpirySection(
                                     )
                                 }
                             } else {
+                                Text(
+                                        "Set date",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Medium
+                                )
+                                Spacer(Modifier.width(2.dp))
                                 Icon(
-                                        Icons.Outlined.CalendarToday,
+                                        Icons.Outlined.ChevronRight,
                                         contentDescription = "Set date",
                                         modifier = Modifier.size(16.dp),
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant

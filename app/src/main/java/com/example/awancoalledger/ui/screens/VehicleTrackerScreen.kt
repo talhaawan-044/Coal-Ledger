@@ -1,11 +1,16 @@
 package com.example.awancoalledger.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.TrendingDown
 import androidx.compose.material.icons.automirrored.outlined.TrendingUp
@@ -98,7 +103,7 @@ fun VehicleTrackerScreen(
     val listState = rememberLazyListState()
     val vehicle = vehicles.find { it.id == selectedVehicleId }
     var editingVehicle by remember { mutableStateOf<Vehicle?>(null) }
-    var efficiencyOpen by remember(selectedVehicleId) { mutableStateOf(false) }
+    var efficiencyOpen by remember(selectedVehicleId) { mutableStateOf(true) }
     val logAction = listOf("Log fuel", "Log oil change", "Log service")[selectedTab]
 
     fun openEntry(tab: Int) {
@@ -286,90 +291,104 @@ fun VehicleTrackerScreen(
                                         onOpenOilCycleDetail(CURRENT_OIL_CYCLE_ID)
                                     }
                             )
-                            Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
+                            // ── Spend Summary Card ─────────────────────────────────────────────
+                            Surface(
+                                    shape = RoundedCornerShape(24.dp),
+                                    color = MaterialTheme.colorScheme.surface
+                            ) {
                                 val totalCost = fuelCost + maintenanceCost
                                 val periodDelta = previousPeriodSpend?.takeIf { it > 0 && totalCost > 0 }?.let { prev ->
                                     ((totalCost - prev) / prev) * 100.0
                                 }
-                                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                                Column(Modifier.fillMaxWidth().padding(18.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text("Total spent", style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text("Rs. %,.2f".format(totalCost),
-                                                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                                                periodDelta?.let { pct ->
-                                                    Spacer(Modifier.width(8.dp))
-                                                    val isUp = pct > 0.5
-                                                    val isDown = pct < -0.5
-                                                    val tint = when {
-                                                        isUp -> iOSOrange
-                                                        isDown -> iOSGreen
-                                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        Text(
+                                                "TOTAL SPENT",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 0.9.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f)
+                                        )
+                                        GaragePeriodPicker(selectedTimeFilter, viewModel::setTimeFilter)
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.Bottom) {
+                                            Text(
+                                                    "Rs.",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(bottom = 4.dp, end = 4.dp)
+                                            )
+                                            Text(
+                                                    "%,.0f".format(totalCost),
+                                                    fontSize = 31.sp,
+                                                    lineHeight = 34.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    letterSpacing = (-0.5).sp
+                                            )
+                                        }
+                                        periodDelta?.let { pct ->
+                                            val isUp = pct > 0.5
+                                            val isDown = pct < -0.5
+                                            val tint = when {
+                                                isUp -> iOSOrange
+                                                isDown -> iOSGreen
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                            Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = tint.copy(alpha = 0.14f)
+                                            ) {
+                                                Row(
+                                                        Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (isUp || isDown) {
+                                                        Icon(
+                                                                if (isUp) Icons.AutoMirrored.Outlined.TrendingUp
+                                                                else Icons.AutoMirrored.Outlined.TrendingDown,
+                                                                null,
+                                                                tint = tint,
+                                                                modifier = Modifier.size(12.dp)
+                                                        )
+                                                        Spacer(Modifier.width(3.dp))
                                                     }
-                                                    Surface(
-                                                            shape = RoundedCornerShape(50),
-                                                            color = tint.copy(alpha = 0.14f)
-                                                    ) {
-                                                        Row(
-                                                                Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                                                verticalAlignment = Alignment.CenterVertically
-                                                        ) {
-                                                            if (isUp || isDown) {
-                                                                Icon(
-                                                                        if (isUp) Icons.AutoMirrored.Outlined.TrendingUp
-                                                                        else Icons.AutoMirrored.Outlined.TrendingDown,
-                                                                        null,
-                                                                        tint = tint,
-                                                                        modifier = Modifier.size(12.dp)
-                                                                )
-                                                                Spacer(Modifier.width(3.dp))
-                                                            }
-                                                            Text(
-                                                                    if (!isUp && !isDown) "Flat"
-                                                                    else "%.0f%%".format(kotlin.math.abs(pct)),
-                                                                    style = MaterialTheme.typography.labelSmall,
-                                                                    fontWeight = FontWeight.SemiBold,
-                                                                    color = tint
-                                                            )
-                                                        }
-                                                    }
+                                                    Text(
+                                                            if (!isUp && !isDown) "Flat"
+                                                            else "%.0f%%".format(kotlin.math.abs(pct)),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = tint
+                                                    )
                                                 }
                                             }
                                         }
-                                        GaragePeriodPicker(selectedTimeFilter, viewModel::setTimeFilter)
                                     }
-                                    Spacer(Modifier.height(10.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        GarageCost(
-                                                "Fuel",
-                                                fuelCost,
-                                                Icons.Outlined.LocalGasStation,
-                                                iOSBlue,
-                                                Modifier.weight(1f)
-                                        )
-                                        GarageCost(
-                                                "Maintenance",
-                                                maintenanceCost,
-                                                Icons.Outlined.Build,
-                                                iOSOrange,
-                                                Modifier.weight(1f)
-                                        )
-                                    }
-                                    if (totalCost > 0) {
-                                        val fuelShare = (fuelCost / totalCost).toFloat().coerceIn(0f, 1f)
-                                        Spacer(Modifier.height(10.dp))
-                                        Row(
-                                                Modifier.fillMaxWidth()
-                                                        .height(6.dp)
-                                                        .clip(RoundedCornerShape(50))
-                                                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                                        ) {
+
+                                    // Split bar (Apple Storage inspired)
+                                    val fuelShare = if (totalCost > 0) (fuelCost / totalCost).toFloat().coerceIn(0f, 1f) else 0f
+                                    val fuelPct = (fuelShare * 100f).toInt()
+                                    val maintPct = if (totalCost > 0) 100 - fuelPct else 0
+                                    Spacer(Modifier.height(14.dp))
+                                    Row(
+                                            Modifier.fillMaxWidth()
+                                                    .height(10.dp)
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(MaterialTheme.colorScheme.background),
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        if (totalCost > 0) {
                                             if (fuelShare > 0f) {
                                                 Box(
                                                         Modifier.weight(fuelShare)
                                                                 .fillMaxHeight()
+                                                                .clip(RoundedCornerShape(50))
                                                                 .background(iOSBlue)
                                                 )
                                             }
@@ -377,164 +396,200 @@ fun VehicleTrackerScreen(
                                                 Box(
                                                         Modifier.weight(1f - fuelShare)
                                                                 .fillMaxHeight()
+                                                                .clip(RoundedCornerShape(50))
                                                                 .background(iOSOrange)
                                                 )
                                             }
                                         }
                                     }
+                                    Spacer(Modifier.height(14.dp))
+                                    Row(
+                                            Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Box(Modifier.size(8.dp).clip(CircleShape).background(iOSBlue))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                        if (totalCost > 0) "Fuel · $fuelPct%" else "Fuel",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                    "Rs. %,.0f".format(fuelCost),
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        Column(Modifier.weight(1f)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Box(Modifier.size(8.dp).clip(CircleShape).background(iOSOrange))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                        if (totalCost > 0) "Maintenance · $maintPct%" else "Maintenance",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                    "Rs. %,.0f".format(maintenanceCost),
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+
                                     val metricItems = buildList {
                                         if (periodFuelLiters > 0) add("Liters" to "%,.1f L".format(periodFuelLiters))
-                                        if (periodAvgFuelPrice > 0) add("Avg price" to "Rs. %,.1f/L".format(periodAvgFuelPrice))
+                                        if (periodAvgFuelPrice > 0) add("Avg/L" to "Rs. %,.0f".format(periodAvgFuelPrice))
                                         if (periodDistanceKm > 0) add("Distance" to "%,.0f km".format(periodDistanceKm))
                                         if (periodCostPerKm > 0) add("Cost/km" to "Rs. %,.1f".format(periodCostPerKm))
                                     }
-                                    Spacer(Modifier.height(10.dp))
-                                    HorizontalDivider(
-                                            color = MaterialTheme.colorScheme.outlineVariant
-                                    )
+                                    if (metricItems.isNotEmpty()) {
+                                        Spacer(Modifier.height(14.dp))
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+                                        Spacer(Modifier.height(12.dp))
+                                        Row(Modifier.fillMaxWidth()) {
+                                            metricItems.forEach { (label, value) ->
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(
+                                                            label,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1
+                                                    )
+                                                    Spacer(Modifier.height(2.dp))
+                                                    Text(
+                                                            value,
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // ── Fuel Efficiency & Chart Card ──────────────────────────────────
+                            Surface(
+                                    shape = RoundedCornerShape(24.dp),
+                                    color = MaterialTheme.colorScheme.surface
+                            ) {
+                                Column(Modifier.fillMaxWidth().padding(18.dp)) {
                                     Row(
                                             Modifier.fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
                                                     .clickable {
                                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                         efficiencyOpen = !efficiencyOpen
-                                                    }
-                                                    .heightIn(min = 48.dp),
+                                                    },
                                             verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(
-                                                Icons.AutoMirrored.Outlined.TrendingUp,
-                                                null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(20.dp)
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                                "Efficiency & stats",
-                                                Modifier.weight(1f),
-                                                fontWeight = FontWeight.Medium
-                                        )
-                                        val compactSummary = buildList {
-                                            if (avgKmPerLiter > 0) add("%.1f km/L".format(avgKmPerLiter))
-                                            else if (periodCostPerKm > 0) add("Rs. %,.1f/km".format(periodCostPerKm))
-                                        }.firstOrNull()
-                                        if (compactSummary != null) {
-                                            Text(compactSummary, fontWeight = FontWeight.SemiBold)
-                                            Spacer(Modifier.width(4.dp))
-                                        }
-                                        Icon(
-                                                if (efficiencyOpen) Icons.Outlined.ExpandLess
-                                                else Icons.Outlined.ExpandMore,
-                                                if (efficiencyOpen) "Collapse" else "Expand",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    if (efficiencyOpen) {
-                                        if (avgKmPerLiter > 0 || recentAvgKmPerLiter > 0) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                    "FUEL EFFICIENCY",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    letterSpacing = 0.9.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Spacer(Modifier.height(4.dp))
                                             Row(
-                                                    Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                                    verticalAlignment = Alignment.Bottom,
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 if (avgKmPerLiter > 0) {
-                                                    Surface(
-                                                            modifier = Modifier.weight(1f),
-                                                            shape = RoundedCornerShape(12.dp),
-                                                            color = MaterialTheme.colorScheme.background
-                                                    ) {
-                                                        Column(Modifier.padding(10.dp)) {
-                                                            Text(
-                                                                    "Period average",
-                                                                    style = MaterialTheme.typography.labelSmall,
-                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                            )
-                                                            Text(
-                                                                    "%.1f km/L".format(avgKmPerLiter),
-                                                                    style = MaterialTheme.typography.titleSmall,
-                                                                    fontWeight = FontWeight.Bold
-                                                            )
-                                                        }
+                                                    Row(verticalAlignment = Alignment.Bottom) {
+                                                        Text(
+                                                                "%.1f".format(avgKmPerLiter),
+                                                                fontSize = 26.sp,
+                                                                lineHeight = 28.sp,
+                                                                fontWeight = FontWeight.ExtraBold,
+                                                                letterSpacing = (-0.5).sp
+                                                        )
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text(
+                                                                "km/L",
+                                                                style = MaterialTheme.typography.labelLarge,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                modifier = Modifier.padding(bottom = 3.dp)
+                                                        )
                                                     }
+                                                } else {
+                                                    Text(
+                                                            "Not enough data",
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
                                                 }
                                                 if (recentAvgKmPerLiter > 0) {
                                                     Surface(
-                                                            modifier = Modifier.weight(1f),
-                                                            shape = RoundedCornerShape(12.dp),
-                                                            color = MaterialTheme.colorScheme.background
+                                                            shape = RoundedCornerShape(50),
+                                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                                            modifier = Modifier.padding(bottom = 2.dp)
                                                     ) {
-                                                        Column(Modifier.padding(10.dp)) {
-                                                            Text(
-                                                                    "Recent (last 4)",
-                                                                    style = MaterialTheme.typography.labelSmall,
-                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                            )
-                                                            Text(
-                                                                    "%.1f km/L".format(recentAvgKmPerLiter),
-                                                                    style = MaterialTheme.typography.titleSmall,
-                                                                    fontWeight = FontWeight.Bold,
-                                                                    color = MaterialTheme.colorScheme.primary
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        } else {
-                                            Text(
-                                                    when {
-                                                        fuelEntries.isEmpty() ->
-                                                                "Log two fill-ups to calculate km/L."
-                                                        fuelEntries.size == 1 ->
-                                                                "Add another fill-up with a higher odometer reading to calculate km/L."
-                                                        else ->
-                                                                "Need fill-ups with different odometer readings to calculate km/L."
-                                                    },
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(bottom = 8.dp)
-                                            )
-                                        }
-                                        if (metricItems.isNotEmpty()) {
-                                            Column(
-                                                    modifier = Modifier.padding(bottom = 8.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                metricItems.chunked(2).forEach { rowItems ->
-                                                    Row(
-                                                            Modifier.fillMaxWidth(),
-                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                    ) {
-                                                        rowItems.forEach { (label, value) ->
-                                                            Surface(
-                                                                    modifier = Modifier.weight(1f),
-                                                                    shape = RoundedCornerShape(12.dp),
-                                                                    color = MaterialTheme.colorScheme.background
-                                                            ) {
-                                                                Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                                                    Text(
-                                                                            label,
-                                                                            style = MaterialTheme.typography.labelSmall,
-                                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                            maxLines = 1
-                                                                    )
-                                                                    Text(
-                                                                            value,
-                                                                            style = MaterialTheme.typography.labelLarge,
-                                                                            fontWeight = FontWeight.SemiBold,
-                                                                            maxLines = 1
-                                                                    )
-                                                                }
-                                                            }
-                                                        }
-                                                        if (rowItems.size == 1) {
-                                                            Spacer(Modifier.weight(1f))
-                                                        }
+                                                        Text(
+                                                                "Last 4: %.1f".format(recentAvgKmPerLiter),
+                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = MaterialTheme.colorScheme.primary
+                                                        )
                                                     }
                                                 }
                                             }
                                         }
-                                        if (efficiencyPoints.size >= 2) {
-                                            InteractiveEfficiencyGraph(
-                                                    points = efficiencyPoints,
-                                                    lineColor = MaterialTheme.colorScheme.primary
-                                            )
+                                        Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.background,
+                                                modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                        if (efficiencyOpen) Icons.Outlined.ExpandLess
+                                                        else Icons.Outlined.ExpandMore,
+                                                        if (efficiencyOpen) "Collapse" else "Expand",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    AnimatedVisibility(
+                                            visible = efficiencyOpen,
+                                            enter = expandVertically(),
+                                            exit = shrinkVertically()
+                                    ) {
+                                        Column(Modifier.padding(top = 14.dp)) {
+                                            if (efficiencyPoints.size >= 2) {
+                                                InteractiveEfficiencyGraph(
+                                                        points = efficiencyPoints,
+                                                        lineColor = MaterialTheme.colorScheme.primary,
+                                                        avgKmPerLiter = avgKmPerLiter
+                                                )
+                                            } else {
+                                                Text(
+                                                        when {
+                                                            fuelEntries.isEmpty() ->
+                                                                    "Log two full-tank fill-ups to plot km/L."
+                                                            fuelEntries.size == 1 ->
+                                                                    "Add another full-tank fill-up with a higher odometer reading to plot km/L."
+                                                            else ->
+                                                                    "Need at least two full-tank fill-ups with different odometer readings to plot the trend."
+                                                        },
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -992,71 +1047,79 @@ private fun GarageVehicleCard(
         onOpenCurrentCycle: () -> Unit
 ) {
     var picking by remember { mutableStateOf(false) }
-    val muted = Color(0xFFCBD9EB)
+    val muted = Color(0xFFB8C7DB)
     Column(
             Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xFF152A43))
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(Color(0xFF131E2C))
                     .border(
                             BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
-                            RoundedCornerShape(24.dp)
+                            RoundedCornerShape(26.dp)
                     )
-                    .padding(14.dp)
+                    .padding(18.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // Top row: compact vehicle switcher pill + circular edit button
+        Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             BoxWithConstraints(Modifier.weight(1f)) {
-                val pickerWidth = maxWidth
+                val pickerWidth = maxWidth.coerceAtLeast(240.dp)
                 val shape = RoundedCornerShape(18.dp)
                 Surface(
                         onClick = { picking = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = shape,
+                        shape = RoundedCornerShape(50),
                         color = Color.White.copy(alpha = 0.09f),
                         border =
                                 BorderStroke(
                                         1.dp,
-                                        Color.White.copy(alpha = if (picking) 0.65f else 0.24f)
+                                        Color.White.copy(alpha = if (picking) 0.55f else 0.16f)
                                 )
                 ) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                            Modifier.padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Box(
-                                Modifier.size(40.dp)
-                                        .background(
-                                                Color.White.copy(alpha = 0.14f),
-                                                RoundedCornerShape(12.dp)
-                                        ),
+                                Modifier.size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                     vehicleTypeIcon(vehicle.type),
                                     null,
-                                    tint = Color.White
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
                             )
                         }
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                                vehicle.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (vehicle.plateNumber.isNotBlank()) {
+                            Spacer(Modifier.width(6.dp))
                             Text(
-                                    if (vehicle.isPrimary) "Primary vehicle" else "Switch vehicle",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = muted
-                            )
-                            Text(
-                                    vehicle.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                    vehicle.plateNumber,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = muted
+                                    "· ${vehicle.plateNumber}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                             )
                         }
+                        Spacer(Modifier.width(4.dp))
                         Icon(
                                 if (picking) Icons.Outlined.ExpandLess
                                 else Icons.Outlined.ExpandMore,
                                 null,
-                                tint = muted
+                                tint = muted,
+                                modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -1164,43 +1227,75 @@ private fun GarageVehicleCard(
                     }
                 }
             }
-            IconButton(onClick = onEdit) {
-                Icon(
-                        Icons.Outlined.Edit,
-                        "Edit vehicle",
-                        tint = muted,
-                        modifier = Modifier.size(20.dp)
-                )
+            Surface(
+                    onClick = onEdit,
+                    shape = CircleShape,
+                    color = Color.White.copy(alpha = 0.09f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                            Icons.Outlined.Edit,
+                            "Edit vehicle",
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.height(20.dp))
+        // Hero Odometer centerpiece + curvy pill action button
+        Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Column(Modifier.weight(1f)) {
-                Text("Odometer", color = muted, style = MaterialTheme.typography.labelMedium)
                 Text(
-                        String.format("%,.0f km", vehicle.currentMileage),
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold
+                        "ODOMETER",
+                        color = muted,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp
                 )
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                            String.format("%,.0f", vehicle.currentMileage),
+                            color = Color.White,
+                            fontSize = 34.sp,
+                            lineHeight = 36.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = (-0.8).sp,
+                            maxLines = 1
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                            "km",
+                            color = muted,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                }
             }
             Button(
                     onClick = onLog,
+                    shape = RoundedCornerShape(50),
                     colors =
                             ButtonDefaults.buttonColors(
                                     containerColor = Color.White,
-                                    contentColor = Color(0xFF163550)
+                                    contentColor = Color(0xFF131E2C)
                             ),
-                    contentPadding = PaddingValues(horizontal = 14.dp)
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                Icon(Icons.Outlined.Add, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(action)
+                Icon(Icons.Outlined.Add, null, Modifier.size(17.dp))
+                Spacer(Modifier.width(5.dp))
+                Text(action, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
             }
         }
-        Spacer(Modifier.height(12.dp))
-        HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(18.dp))
 
         val hasOilSchedule = nextOilMileage > 0 && oilInterval > 0
         val oilAccent =
@@ -1214,75 +1309,105 @@ private fun GarageVehicleCard(
         val oilHeadline =
                 when {
                     !hasOilSchedule -> "No oil change recorded"
-                    kmsRemaining < 0 -> String.format("Oil change overdue by %,.0f km", -kmsRemaining)
+                    kmsRemaining < 0 -> String.format("Overdue by %,.0f km", -kmsRemaining)
                     kmsRemaining == 0.0 -> "Oil change due now"
                     else -> String.format("%,.0f km until oil change", kmsRemaining)
                 }
-        Column(
-                Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(onClick = onOpenCurrentCycle)
-                        .padding(vertical = 4.dp)
+        val remainingFraction =
+                if (hasOilSchedule) (kmsRemaining / oilInterval).coerceIn(0.0, 1.0).toFloat() else 0f
+        val remainingPct = (remainingFraction * 100f).toInt()
+        Surface(
+                onClick = onOpenCurrentCycle,
+                shape = RoundedCornerShape(18.dp),
+                color = Color.White.copy(alpha = 0.06f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
         ) {
-            Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                        Icons.Outlined.OilBarrel,
-                        contentDescription = null,
-                        tint = oilAccent,
-                        modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                            oilHeadline,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White
-                    )
-                    val oilCaption =
-                            if (hasOilSchedule) {
-                                val intervalTag = if (isCustomOilInterval) "custom" else "default"
-                                String.format(
-                                        "Due at %,.0f km · every %,.0f km (%s)",
-                                        nextOilMileage,
-                                        oilInterval,
-                                        intervalTag
-                                )
-                            } else {
-                                "Tap to view current cycle or log oil change"
-                            }
-                    Text(
-                            oilCaption,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = muted
+            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                            Modifier.size(30.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(oilAccent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                                Icons.Outlined.OilBarrel,
+                                contentDescription = null,
+                                tint = oilAccent,
+                                modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                                oilHeadline,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                        )
+                        val oilCaption =
+                                if (hasOilSchedule) {
+                                    val intervalTag = if (isCustomOilInterval) "custom" else "default"
+                                    String.format(
+                                            "Due %,.0f km · %,.0f km %s cycle",
+                                            nextOilMileage,
+                                            oilInterval,
+                                            intervalTag
+                                    )
+                                } else {
+                                    "Tap to view cycle or log oil change"
+                                }
+                        Text(
+                                oilCaption,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (hasOilSchedule) {
+                        Surface(
+                                shape = RoundedCornerShape(50),
+                                color = oilAccent.copy(alpha = 0.18f)
+                        ) {
+                            Text(
+                                    "$remainingPct%",
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = oilAccent
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                            Icons.Outlined.ChevronRight,
+                            contentDescription = "View current oil cycle",
+                            tint = muted,
+                            modifier = Modifier.size(18.dp)
                     )
                 }
-                Icon(
-                        Icons.Outlined.ChevronRight,
-                        contentDescription = "View current oil cycle",
-                        tint = muted,
-                        modifier = Modifier.size(18.dp)
-                )
-            }
-            if (hasOilSchedule) {
-                val remainingFraction = (kmsRemaining / oilInterval).coerceIn(0.0, 1.0).toFloat()
-                Spacer(Modifier.height(8.dp))
-                Box(
-                        Modifier.fillMaxWidth()
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(Color.White.copy(alpha = 0.14f))
-                ) {
-                    if (remainingFraction > 0f) {
-                        Box(
-                                Modifier.fillMaxWidth(remainingFraction)
-                                        .fillMaxHeight()
-                                        .clip(RoundedCornerShape(50))
-                                        .background(oilAccent)
-                        )
+                if (hasOilSchedule) {
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                            Modifier.fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.White.copy(alpha = 0.12f))
+                    ) {
+                        if (remainingFraction > 0f) {
+                            Box(
+                                    Modifier.fillMaxWidth(remainingFraction)
+                                            .fillMaxHeight()
+                                            .clip(RoundedCornerShape(50))
+                                            .background(oilAccent)
+                            )
+                        }
                     }
                 }
             }
