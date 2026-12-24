@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
@@ -85,6 +86,13 @@ class AlarmActivity : ComponentActivity() {
         val priority = ReminderPriority.entries.find { it.name == priorityName } ?: ReminderPriority.HIGH
         val snoozeCount = intent.getIntExtra("SNOOZE_COUNT", 0)
 
+        // Prevent back button from dismissing the alarm screen
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                // Do nothing — user must tap Dismiss or Snooze
+            }
+        })
+
         // Start alarm sound & vibration
         AlarmSoundManager.start(this, priority)
 
@@ -144,18 +152,21 @@ class AlarmActivity : ComponentActivity() {
         finish()
     }
 
+    override fun onPause() {
+        super.onPause()
+        releaseWakeLock()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        releaseWakeLock()
+    }
+
+    private fun releaseWakeLock() {
         wakeLock?.let {
             if (it.isHeld) it.release()
         }
         wakeLock = null
-    }
-
-    // Prevent back button from dismissing the alarm screen
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        // Do nothing — user must tap Dismiss or Snooze
     }
 }
 

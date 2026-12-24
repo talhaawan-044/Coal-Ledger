@@ -34,6 +34,33 @@ class SettingsRepository(context: Context) {
     fun isDarkMode(): Boolean = prefs.getBoolean("dark_mode", false)
     fun setDarkMode(value: Boolean) = prefs.edit().putBoolean("dark_mode", value).apply()
 
+    // THEME_SYSTEM, THEME_LIGHT, THEME_DARK — stays backward compatible with legacy dark_mode boolean.
+    fun getThemeMode(): String {
+        val saved = prefs.getString("theme_mode", null)
+        if (saved == THEME_SYSTEM || saved == THEME_LIGHT || saved == THEME_DARK) {
+            return saved
+        }
+        return if (prefs.contains("dark_mode")) {
+            if (isDarkMode()) THEME_DARK else THEME_LIGHT
+        } else {
+            THEME_SYSTEM
+        }
+    }
+
+    fun setThemeMode(mode: String) {
+        val normalized = when (mode) {
+            THEME_LIGHT -> THEME_LIGHT
+            THEME_DARK -> THEME_DARK
+            else -> THEME_SYSTEM
+        }
+        prefs.edit().apply {
+            putString("theme_mode", normalized)
+            if (normalized == THEME_DARK) putBoolean("dark_mode", true)
+            if (normalized == THEME_LIGHT) putBoolean("dark_mode", false)
+            apply()
+        }
+    }
+
     // Keep the original preference key for existing installs and backups.
     fun isLiquidGlassEnabled(): Boolean = prefs.getBoolean("frosted_glass", true)
     fun setLiquidGlassEnabled(value: Boolean) = prefs.edit().putBoolean("frosted_glass", value).apply()
@@ -48,6 +75,18 @@ class SettingsRepository(context: Context) {
     fun getAppPin(): String = prefs.getString("app_pin", "1234") ?: "1234"
     fun setAppPin(value: String) = prefs.edit().putString("app_pin", value).apply()
 
+    fun isPinConfigured(): Boolean = prefs.contains("app_pin")
+
+    fun getAutoLockTimeoutSeconds(): Int =
+        prefs.getInt("auto_lock_timeout_seconds", DEFAULT_AUTO_LOCK_TIMEOUT_SECONDS)
+
+    fun setAutoLockTimeoutSeconds(seconds: Int) =
+        prefs.edit().putInt("auto_lock_timeout_seconds", seconds).apply()
+
+    fun isHideScreenPreviewEnabled(): Boolean = prefs.getBoolean("hide_screen_preview", false)
+    fun setHideScreenPreviewEnabled(value: Boolean) =
+        prefs.edit().putBoolean("hide_screen_preview", value).apply()
+
     fun getAccentColorHex(): String = prefs.getString("accent_color_hex", "#007AFF") ?: "#007AFF"
     fun setAccentColorHex(value: String) = prefs.edit().putString("accent_color_hex", value).apply()
 
@@ -59,6 +98,21 @@ class SettingsRepository(context: Context) {
 
     fun getOilChangeInterval(): Int = prefs.getInt("oil_change_interval", 3000)
     fun setOilChangeInterval(value: Int) = prefs.edit().putInt("oil_change_interval", value).apply()
+
+    fun getLastExportAt(): Long = prefs.getLong("last_export_at", 0L)
+    fun setLastExportAt(value: Long) = prefs.edit().putLong("last_export_at", value).apply()
+
+    fun getLastSnapshotAt(): Long = prefs.getLong("last_snapshot_at", 0L)
+    fun setLastSnapshotAt(value: Long) = prefs.edit().putLong("last_snapshot_at", value).apply()
+
+    fun getBackupFolderUri(): String? = prefs.getString("backup_folder_uri", null)
+    fun setBackupFolderUri(value: String?) = prefs.edit().putString("backup_folder_uri", value).apply()
+
+    fun getBackupFolderLabel(): String = prefs.getString("backup_folder_label", "") ?: ""
+    fun setBackupFolderLabel(value: String) = prefs.edit().putString("backup_folder_label", value).apply()
+
+    fun isBackupFolderSkipped(): Boolean = prefs.getBoolean("backup_folder_skipped", false)
+    fun setBackupFolderSkipped(value: Boolean) = prefs.edit().putBoolean("backup_folder_skipped", value).apply()
 
     fun isGridView(): Boolean = prefs.getBoolean("is_grid_view", false)
     fun setGridView(value: Boolean) = prefs.edit().putBoolean("is_grid_view", value).apply()
@@ -81,7 +135,17 @@ class SettingsRepository(context: Context) {
     }
 
     fun clearAll() {
+        val folderUri = getBackupFolderUri()
+        val folderLabel = getBackupFolderLabel()
+        val folderSkipped = isBackupFolderSkipped()
         prefs.edit().clear().apply()
+        if (!folderUri.isNullOrBlank()) {
+            setBackupFolderUri(folderUri)
+            setBackupFolderLabel(folderLabel)
+        }
+        if (folderSkipped) {
+            setBackupFolderSkipped(true)
+        }
     }
 
     fun getDockItems(): List<String> {
@@ -118,5 +182,14 @@ class SettingsRepository(context: Context) {
 
     companion object {
         const val DEFAULT_LIQUID_GLASS_INTENSITY = 65
+        const val THEME_SYSTEM = "SYSTEM"
+        const val THEME_LIGHT = "LIGHT"
+        const val THEME_DARK = "DARK"
+        const val AUTO_LOCK_IMMEDIATE = 0
+        const val AUTO_LOCK_1_MIN = 60
+        const val AUTO_LOCK_5_MIN = 300
+        const val AUTO_LOCK_15_MIN = 900
+        const val AUTO_LOCK_ON_RESTART = -1
+        const val DEFAULT_AUTO_LOCK_TIMEOUT_SECONDS = AUTO_LOCK_1_MIN
     }
 }

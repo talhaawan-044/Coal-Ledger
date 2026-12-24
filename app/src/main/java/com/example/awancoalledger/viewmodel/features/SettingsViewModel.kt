@@ -2,16 +2,17 @@ package com.example.awancoalledger.viewmodel.features
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.awancoalledger.data.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
 
 class SettingsViewModel(
     private val settingsRepository: SettingsRepository,
@@ -22,6 +23,10 @@ class SettingsViewModel(
 
     val isDarkMode = settingsRepository.getSettingsFlow()
         .map { settingsRepository.isDarkMode() }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), settingsRepository.isDarkMode())
+
+    val themeMode = settingsRepository.getSettingsFlow()
+        .map { settingsRepository.getThemeMode() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), settingsRepository.getThemeMode())
 
     val accentColorHex = settingsRepository.getSettingsFlow()
         .map { settingsRepository.getAccentColorHex() }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), settingsRepository.getAccentColorHex())
@@ -58,6 +63,20 @@ class SettingsViewModel(
     val isBiometricsEnabled = settingsRepository.getSettingsFlow()
         .map { settingsRepository.isBiometricsEnabled() }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), settingsRepository.isBiometricsEnabled())
 
+    val autoLockTimeoutSeconds = settingsRepository.getSettingsFlow()
+        .map { settingsRepository.getAutoLockTimeoutSeconds() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), settingsRepository.getAutoLockTimeoutSeconds())
+
+    val isHideScreenPreviewEnabled = settingsRepository.getSettingsFlow()
+        .map { settingsRepository.isHideScreenPreviewEnabled() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), settingsRepository.isHideScreenPreviewEnabled())
+
+    val isUsingDefaultPin = settingsRepository.getSettingsFlow()
+        .map { !settingsRepository.isPinConfigured() || settingsRepository.getAppPin() == "1234" }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), !settingsRepository.isPinConfigured() || settingsRepository.getAppPin() == "1234")
+
+    private var lastBackgroundAt: Long = 0L
+
     val companyLogoUri = settingsRepository.getSettingsFlow()
         .map { settingsRepository.getCompanyLogoUri()?.let { Uri.parse(it) } }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), settingsRepository.getCompanyLogoUri()?.let { Uri.parse(it) })
 
@@ -76,16 +95,112 @@ class SettingsViewModel(
     val dockItems = settingsRepository.getSettingsFlow()
         .map { settingsRepository.getDockItems() }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), settingsRepository.getDockItems())
 
+    val lastExportAt = settingsRepository.getSettingsFlow()
+        .map { settingsRepository.getLastExportAt() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), settingsRepository.getLastExportAt())
+
+    val lastSnapshotAt = settingsRepository.getSettingsFlow()
+        .map { settingsRepository.getLastSnapshotAt() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), settingsRepository.getLastSnapshotAt())
+
+    val backupFolderUri = settingsRepository.getSettingsFlow()
+        .map { settingsRepository.getBackupFolderUri() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), settingsRepository.getBackupFolderUri())
+
+    val backupFolderLabel = settingsRepository.getSettingsFlow()
+        .map { settingsRepository.getBackupFolderLabel() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), settingsRepository.getBackupFolderLabel())
+
+    private val _needsBackupFolderSetup = MutableStateFlow(false)
+    val needsBackupFolderSetup = _needsBackupFolderSetup.asStateFlow()
+
+    fun checkBackupFolderSetup(context: Context) {
+        val uri = settingsRepository.getBackupFolderUri()
+        val hasValid = com.example.awancoalledger.utils.BackupFolderManager.hasValidFolderPermission(context, uri)
+        if (hasValid) {
+            _needsBackupFolderSetup.value = false
+        } else {
+            _needsBackupFolderSetup.value = !settingsRepository.isBackupFolderSkipped()
+        }
+    }
+
+    fun skipBackupFolderSetup() {
+        settingsRepository.setBackupFolderSkipped(true)
+        _needsBackupFolderSetup.value = false
+    }
+
+    private fun currentSignedInAccount(): Pair<String?, String?> {
+        if (firebaseManager.isAnonymous()) return null to null
+        val user = firebaseManager.currentUser.value ?: return null to null
+        return user.uid to user.email
+    }
+
+    fun configureBackupFolder(
+        context: Context,
+        treeUri: Uri,
+        onResult: (com.example.awancoalledger.utils.BackupFolderSetupResult) -> Unit
+    ) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val granted = com.example.awancoalledger.utils.BackupFolderManager.takePersistablePermission(context, treeUri)
+            val (accountUid, accountEmail) = currentSignedInAccount()
+            val accountFolder = com.example.awancoalledger.utils.BackupFolderManager
+                .resolveAccountFolderName(accountEmail, accountUid)
+            val result = if (!granted) {
+                com.example.awancoalledger.utils.BackupFolderSetupResult(
+                    success = false,
+                    error = "Could not save folder permission. Please try choosing the folder again."
+                )
+            } else {
+                com.example.awancoalledger.utils.BackupFolderManager.initializeFolderStructure(
+                    context = context,
+                    treeUri = treeUri,
+                    accountFolder = accountFolder
+                )
+            }
+            if (result.success) {
+                settingsRepository.setBackupFolderUri(treeUri.toString())
+                settingsRepository.setBackupFolderLabel(result.displayLabel)
+                settingsRepository.setBackupFolderSkipped(false)
+                _needsBackupFolderSetup.value = false
+                refreshSnapshots(context)
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                onResult(result)
+            }
+        }
+    }
+
     fun toggleDarkMode(enabled: Boolean) { settingsRepository.setDarkMode(enabled); syncAfterWrite() }
+    fun setThemeMode(mode: String) { settingsRepository.setThemeMode(mode); syncAfterWrite() }
     fun toggleLiquidGlass(enabled: Boolean) { settingsRepository.setLiquidGlassEnabled(enabled); syncAfterWrite() }
     fun setLiquidGlassIntensity(value: Int) = settingsRepository.setLiquidGlassIntensity(value)
     fun toggleAppLock(enabled: Boolean) { settingsRepository.setAppLockEnabled(enabled); if (!enabled) _isLocked.value = false; syncAfterWrite() }
     fun toggleBiometrics(enabled: Boolean) { settingsRepository.setBiometricsEnabled(enabled); syncAfterWrite() }
+    fun setAutoLockTimeoutSeconds(seconds: Int) { settingsRepository.setAutoLockTimeoutSeconds(seconds) }
+    fun toggleHideScreenPreview(enabled: Boolean) { settingsRepository.setHideScreenPreviewEnabled(enabled) }
     fun toggleGridView(enabled: Boolean) { settingsRepository.setGridView(enabled) }
-    fun setPinAndEnable(pin: String) { settingsRepository.setAppPin(pin); settingsRepository.setAppLockEnabled(true); _isLocked.value = true; syncAfterWrite() }
+    fun setPinAndEnable(pin: String) { settingsRepository.setAppPin(pin); settingsRepository.setAppLockEnabled(true); _isLocked.value = false; syncAfterWrite() }
+    fun changePin(newPin: String) { settingsRepository.setAppPin(newPin); _isLocked.value = false; syncAfterWrite() }
+    fun verifyPin(pin: String): Boolean = pin == settingsRepository.getAppPin()
     fun unlock(pin: String): Boolean { if (pin == settingsRepository.getAppPin()) { _isLocked.value = false; return true }; return false }
     fun unlockWithBiometrics() { _isLocked.value = false }
     fun lock() { if (settingsRepository.isAppLockEnabled()) _isLocked.value = true }
+    fun onAppBackgrounded() {
+        if (settingsRepository.isAppLockEnabled()) {
+            lastBackgroundAt = System.currentTimeMillis()
+        }
+    }
+    fun onAppForegrounded() {
+        val bgAt = lastBackgroundAt
+        lastBackgroundAt = 0L
+        if (!settingsRepository.isAppLockEnabled() || bgAt <= 0L) return
+        val timeoutSeconds = settingsRepository.getAutoLockTimeoutSeconds()
+        if (timeoutSeconds == SettingsRepository.AUTO_LOCK_ON_RESTART) return
+        val elapsedMs = System.currentTimeMillis() - bgAt
+        if (elapsedMs >= timeoutSeconds * 1000L) {
+            _isLocked.value = true
+        }
+    }
     fun updateAccentColorHex(hex: String) { settingsRepository.setAccentColorHex(hex); syncAfterWrite() }
     fun updateOwnerName(name: String) { settingsRepository.setOwnerName(name); syncAfterWrite() }
     fun updateBusinessName(name: String) { settingsRepository.setBusinessName(name); syncAfterWrite() }
@@ -142,34 +257,67 @@ class SettingsViewModel(
     private fun syncAfterWrite() { viewModelScope.launch { syncManager.uploadSettings() } }
     
     // Backup & Restore
-    private val _autoSnapshots = MutableStateFlow<List<java.io.File>>(emptyList())
+    private val _autoSnapshots = MutableStateFlow<List<com.example.awancoalledger.utils.BackupSnapshotItem>>(emptyList())
     val autoSnapshots = _autoSnapshots.asStateFlow()
 
     private var lastManualSnapshotTime = 0L
 
     fun refreshSnapshots(context: Context) {
-        val dir = java.io.File(context.filesDir, "backups")
-        if (dir.exists()) {
-            _autoSnapshots.value = dir.listFiles()?.toList()?.sortedByDescending { it.lastModified() } ?: emptyList()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val items = com.example.awancoalledger.utils.BackupFolderManager.listSnapshots(
+                context = context,
+                treeUriString = settingsRepository.getBackupFolderUri()
+            )
+            _autoSnapshots.value = items
         }
     }
 
     fun createManualSnapshot(context: Context, onResult: (Boolean) -> Unit) {
         val now = System.currentTimeMillis()
         if (now - lastManualSnapshotTime < 5000) { onResult(false); return }
-        viewModelScope.launch {
-            try {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val success = try {
                 val data = repository.getBackupData()
-                val json = com.example.awancoalledger.utils.DataExchangeUtils.serializeBackup(data)
-                val dir = java.io.File(context.filesDir, "backups")
-                if (!dir.exists()) dir.mkdirs()
-                val file = java.io.File(dir, "manual_${System.currentTimeMillis()}.json")
-                file.writeText(json)
-                com.example.awancoalledger.utils.DataExchangeUtils.cleanupBackups(context)
-                lastManualSnapshotTime = System.currentTimeMillis()
-                refreshSnapshots(context)
-                onResult(true)
-            } catch (e: Exception) { onResult(false) }
+                val (accountUid, accountEmail) = currentSignedInAccount()
+                val accountFolder = com.example.awancoalledger.utils.BackupFolderManager
+                    .resolveAccountFolderName(accountEmail, accountUid)
+                val withMeta = com.example.awancoalledger.utils.DataExchangeUtils.withMetadata(
+                    data = data,
+                    appVersion = com.example.awancoalledger.utils.DataExchangeUtils.getAppVersionName(context),
+                    accountUid = accountUid,
+                    accountEmail = accountEmail,
+                    ownerName = settingsRepository.getOwnerName()
+                )
+                val json = com.example.awancoalledger.utils.DataExchangeUtils.serializeBackup(withMeta)
+                val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.getDefault())
+                    .format(java.util.Date())
+                val writeResult = com.example.awancoalledger.utils.BackupFolderManager.writeBackup(
+                    context = context,
+                    category = com.example.awancoalledger.utils.BackupCategory.MANUAL,
+                    fileName = "manual_$stamp.json",
+                    json = json,
+                    treeUriString = settingsRepository.getBackupFolderUri(),
+                    accountFolder = accountFolder
+                )
+                if (writeResult.success) {
+                    val savedAt = System.currentTimeMillis()
+                    settingsRepository.setLastSnapshotAt(savedAt)
+                    lastManualSnapshotTime = savedAt
+                    _autoSnapshots.value = com.example.awancoalledger.utils.BackupFolderManager.listSnapshots(
+                        context = context,
+                        treeUriString = settingsRepository.getBackupFolderUri()
+                    )
+                }
+                writeResult.success
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("SettingsViewModel", "Manual backup snapshot failed", e)
+                false
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                onResult(success)
+            }
         }
     }
 }

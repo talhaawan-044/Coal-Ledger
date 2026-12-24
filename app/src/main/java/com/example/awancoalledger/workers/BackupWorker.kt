@@ -24,28 +24,51 @@ class BackupWorker(
             val database = LedgerDatabase.getDatabase(applicationContext)
             val repository = LedgerRepository(database.ledgerDao())
             
-            // 2. Collect Data
+            // 2. Collect Data — never let an empty database evict real backups
             val backupData = repository.getBackupData()
-            val json = DataExchangeUtils.serializeBackup(backupData)
-            
-            // 3. Prepare Directory
-            val backupDir = File(applicationContext.filesDir, "backups")
-            if (!backupDir.exists()) {
-                backupDir.mkdirs()
+            val totalRecords = DataExchangeUtils.computeTotalRecords(backupData)
+            if (totalRecords == 0) {
+                Log.d("BackupWorker", "Skipping scheduled backup: database is empty")
+                return Result.success()
             }
-            
-            // 4. Save File
+
+            val settingsRepository = com.example.awancoalledger.data.SettingsRepository(applicationContext)
+            val currentUser = runCatching {
+                com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
+            }.getOrNull()
+            val accountUid = currentUser?.takeUnless { it.isAnonymous }?.uid
+            val accountEmail = currentUser?.takeUnless { it.isAnonymous }?.email
+            val ownerName = settingsRepository.getOwnerName()
+
+            val withMeta = DataExchangeUtils.withMetadata(
+                data = backupData,
+                appVersion = DataExchangeUtils.getAppVersionName(applicationContext),
+                accountUid = accountUid,
+                accountEmail = accountEmail,
+                ownerName = ownerName
+            )
+            val json = DataExchangeUtils.serializeBackup(withMeta)
+
+            // 3. Save into account-scoped Coal-Ledger-Backup/<account>/scheduled (max 5), or internal fallback
+            val accountFolder = com.example.awancoalledger.utils.BackupFolderManager
+                .resolveAccountFolderName(accountEmail, accountUid)
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
             val fileName = "snapshot_$timestamp.json"
-            val file = File(backupDir, fileName)
-            file.writeText(json)
-            
-            Log.d("BackupWorker", "Snapshot saved: $fileName (${file.length()} bytes)")
-            
-            // 5. Cleanup old backups (Keep last 5)
-            DataExchangeUtils.cleanupBackups(applicationContext)
-            
-            Result.success()
+            val result = com.example.awancoalledger.utils.BackupFolderManager.writeBackup(
+                context = applicationContext,
+                category = com.example.awancoalledger.utils.BackupCategory.SCHEDULED,
+                fileName = fileName,
+                json = json,
+                treeUriString = settingsRepository.getBackupFolderUri(),
+                accountFolder = accountFolder
+            )
+            if (result.success) {
+                settingsRepository.setLastSnapshotAt(System.currentTimeMillis())
+                Log.d("BackupWorker", "Snapshot saved (external=${result.isExternal}): $fileName")
+                Result.success()
+            } else {
+                Result.retry()
+            }
         } catch (e: Exception) {
             Log.e("BackupWorker", "Error during auto-backup", e)
             Result.retry()

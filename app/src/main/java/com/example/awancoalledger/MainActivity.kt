@@ -2,8 +2,14 @@ package com.example.awancoalledger
 
 import android.os.Bundle
 import androidx.fragment.app.FragmentActivity
+import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -11,10 +17,23 @@ import android.os.Build
 import android.app.AlarmManager
 import android.content.Context
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -86,6 +105,8 @@ import dev.chrisbanes.haze.*
 import androidx.compose.animation.core.*
 
 class MainActivity : FragmentActivity() {
+    private var isBiometricPromptActive = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         
@@ -135,7 +156,13 @@ class MainActivity : FragmentActivity() {
         setContent {
             val settingsViewModel: com.example.awancoalledger.viewmodel.features.SettingsViewModel = viewModel(factory = factory)
             val authViewModel: com.example.awancoalledger.viewmodel.features.AuthViewModel = viewModel(factory = factory)
-            val isDarkMode by settingsViewModel.isDarkMode.collectAsState()
+            val themeMode by settingsViewModel.themeMode.collectAsState()
+            val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+            val isDarkMode = when (themeMode) {
+                SettingsRepository.THEME_DARK -> true
+                SettingsRepository.THEME_LIGHT -> false
+                else -> systemDark
+            }
             val accentColorHex by settingsViewModel.accentColorHex.collectAsState()
             val liquidGlass by settingsViewModel.isLiquidGlassEnabled.collectAsState()
             val glassIntensity by settingsViewModel.liquidGlassIntensity.collectAsState()
@@ -159,9 +186,140 @@ class MainActivity : FragmentActivity() {
                 val isLocked by settingsViewModel.isLocked.collectAsState()
                 val ownerName by settingsViewModel.ownerName.collectAsState()
                 val biometricsEnabled by settingsViewModel.isBiometricsEnabled.collectAsState()
+                val hideScreenPreview by settingsViewModel.isHideScreenPreviewEnabled.collectAsState()
+                val lifecycleOwner = LocalLifecycleOwner.current
+
+                LaunchedEffect(hideScreenPreview) {
+                    if (hideScreenPreview) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                }
+
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        when (event) {
+                            Lifecycle.Event.ON_STOP -> {
+                                if (!isChangingConfigurations && !isBiometricPromptActive) {
+                                    settingsViewModel.onAppBackgrounded()
+                                }
+                            }
+                            Lifecycle.Event.ON_START -> {
+                                settingsViewModel.onAppForegrounded()
+                            }
+                            else -> Unit
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
                 
                 val needsRestart by authViewModel.needsRestart.collectAsState()
-                
+                val isCloudSyncing by authViewModel.isCloudSyncing.collectAsState()
+                val cloudSyncError by authViewModel.cloudSyncError.collectAsState()
+                val needsBackupFolderSetup by settingsViewModel.needsBackupFolderSetup.collectAsState()
+                val appContext = androidx.compose.ui.platform.LocalContext.current
+
+                LaunchedEffect(Unit) {
+                    settingsViewModel.checkBackupFolderSetup(appContext)
+                }
+
+                var backupSetupError by remember { mutableStateOf<String?>(null) }
+                var isSettingUpBackupFolder by remember { mutableStateOf(false) }
+                val backupFolderLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
+                ) { uri ->
+                    if (uri == null) {
+                        backupSetupError = "No folder selected yet. Tap below to pick a folder."
+                    } else {
+                        isSettingUpBackupFolder = true
+                        backupSetupError = null
+                        settingsViewModel.configureBackupFolder(appContext, uri) { result ->
+                            isSettingUpBackupFolder = false
+                            if (result.success) {
+                                val parts = buildList {
+                                    if (result.migratedBackupCount > 0) {
+                                        add("moved ${result.migratedBackupCount} saved backup${if (result.migratedBackupCount == 1) "" else "s"}")
+                                    }
+                                    if (result.existingBackupCount > 0) {
+                                        add("found ${result.existingBackupCount} existing")
+                                    }
+                                }
+                                val msg = if (parts.isNotEmpty()) {
+                                    "Backup folder ready (${parts.joinToString(", ")})."
+                                } else {
+                                    "Backup folder is set up!"
+                                }
+                                android.widget.Toast.makeText(appContext, msg, android.widget.Toast.LENGTH_LONG).show()
+                            } else {
+                                backupSetupError = result.error ?: "Could not use that folder. Please try another one."
+                            }
+                        }
+                    }
+                }
+
+                if (!isLocked && !isCloudSyncing && !needsRestart && cloudSyncError == null && needsBackupFolderSetup) {
+                    BackupFolderSetupDialog(
+                        errorMessage = backupSetupError,
+                        isLoading = isSettingUpBackupFolder,
+                        onChooseFolder = {
+                            runCatching {
+                                backupFolderLauncher.launch(null)
+                            }.onFailure {
+                                backupSetupError = "No folder picker app was found on this phone."
+                            }
+                        },
+                        onSkip = {
+                            settingsViewModel.skipBackupFolderSetup()
+                        }
+                    )
+                }
+
+                if (isCloudSyncing) {
+                    IOSAlertDialog(
+                        onDismissRequest = { /* Wait for cloud restore to finish */ },
+                        title = "Restoring Data",
+                        message = "Downloading your cloud records. Please keep the app open until finished.",
+                        buttons = {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(24.dp),
+                                    strokeWidth = 2.5.dp,
+                                    color = com.example.awancoalledger.ui.theme.PrimaryBlue
+                                )
+                            }
+                        }
+                    )
+                }
+
+                cloudSyncError?.let { errorMsg ->
+                    IOSAlertDialog(
+                        onDismissRequest = { authViewModel.dismissCloudSyncError() },
+                        title = "Cloud Sync Incomplete",
+                        message = errorMsg,
+                        buttons = {
+                            IOSDialogButton(
+                                text = "Retry",
+                                color = com.example.awancoalledger.ui.theme.PrimaryBlue,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                onClick = { authViewModel.retryCloudRestore() }
+                            )
+                            IOSDialogButton(
+                                text = "Dismiss",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                isLast = true,
+                                onClick = { authViewModel.dismissCloudSyncError() }
+                            )
+                        }
+                    )
+                }
+
                 if (needsRestart) {
                     IOSAlertDialog(
                         onDismissRequest = { /* Force restart */ },
@@ -204,21 +362,58 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun showBiometricPrompt(onSuccess: () -> Unit) {
+        val authenticators =
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                BiometricManager.Authenticators.BIOMETRIC_WEAK
+        val biometricManager = BiometricManager.from(this)
+        when (biometricManager.canAuthenticate(authenticators)) {
+            BiometricManager.BIOMETRIC_SUCCESS -> Unit
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> {
+                Toast.makeText(
+                    this,
+                    "No biometrics enrolled on this device. Use your passcode.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
+            else -> {
+                Toast.makeText(
+                    this,
+                    "Biometric unlock isn't available. Use your passcode.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
+        }
+
         val executor = ContextCompat.getMainExecutor(this)
         val biometricPrompt = BiometricPrompt(this, executor,
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     super.onAuthenticationSucceeded(result)
+                    isBiometricPromptActive = false
                     onSuccess()
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    super.onAuthenticationError(errorCode, errString)
+                    isBiometricPromptActive = false
+                    if (errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON &&
+                        errorCode != BiometricPrompt.ERROR_USER_CANCELED
+                    ) {
+                        Toast.makeText(this@MainActivity, errString, Toast.LENGTH_SHORT).show()
+                    }
                 }
             })
 
         val promptInfo = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Biometric Login")
-            .setSubtitle("Log in using your biometric credential")
-            .setNegativeButtonText("Use PIN")
+            .setTitle("Unlock Coal Ledger")
+            .setSubtitle("Verify your identity to continue")
+            .setAllowedAuthenticators(authenticators)
+            .setNegativeButtonText("Use Passcode")
             .build()
 
+        isBiometricPromptActive = true
         biometricPrompt.authenticate(promptInfo)
     }
 }
@@ -237,8 +432,9 @@ fun MainAppContainer(factory: LedgerViewModelFactory, appBackdrop: LayerBackdrop
     val dockItems by settingsViewModel.dockItems.collectAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
-    // Hide bottom bar on detail screens
-    val showBottomBar = currentRoute in listOf("summary", "parties", "expenses", "inventory", "notes", "settings", "vehicle_tracker")
+    // Hide bottom bar on detail screens and unpinned modules (e.g. opened from Settings -> More Apps)
+    val showBottomBar =
+        currentRoute == "summary" || currentRoute == "settings" || currentRoute in dockItems
     val glassSupported = isGlassSupported()
     val rememberedDockBackdrop = remember(appBackdrop) { DockBackdrop(appBackdrop) }
     val dockBackdrop = if (showBottomBar && liquidGlass && glassSupported) {
@@ -394,7 +590,11 @@ fun MainAppContainer(factory: LedgerViewModelFactory, appBackdrop: LayerBackdrop
                         haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                         val route = if (noteId == null) "note_editor/new" else "note_editor/$noteId"
                         navController.navigate(route)
-                    }, onBack = { navController.navigate("summary") { popUpTo(0) } }) 
+                    }, onBack = {
+                        if (!navController.popBackStack()) {
+                            navController.navigate("summary") { popUpTo(0) }
+                        }
+                    }) 
                 }
                 
                 composable(
@@ -525,6 +725,231 @@ fun PlaceholderScreen(title: String) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(contentAlignment = Alignment.Center) {
             Text("$title Screen Coming Soon", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun BackupFolderSetupDialog(
+    errorMessage: String?,
+    isLoading: Boolean,
+    onChooseFolder: () -> Unit,
+    onSkip: () -> Unit
+) {
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = { /* Required once on install */ },
+        properties = androidx.compose.ui.window.DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false
+        )
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(PrimaryBlue.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Folder,
+                        contentDescription = null,
+                        tint = PrimaryBlue,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Text(
+                    text = "Protect Your Data",
+                    fontSize = 21.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Text(
+                    text = "Pick a folder on your phone where the app can save automatic backups. They stay safe even if you uninstall the app or change phones.",
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        BackupSetupInfoRow(
+                            icon = Icons.Rounded.Schedule,
+                            tint = PrimaryBlue,
+                            title = "Automatic",
+                            subtitle = "Saved every 6 hours"
+                        )
+                        BackupSetupInfoRow(
+                            icon = Icons.Rounded.Bookmark,
+                            tint = com.example.awancoalledger.ui.theme.iOSOrange,
+                            title = "Manual",
+                            subtitle = "When you tap \"Back up now\""
+                        )
+                        BackupSetupInfoRow(
+                            icon = Icons.Rounded.VerifiedUser,
+                            tint = com.example.awancoalledger.ui.theme.SuccessGreen,
+                            title = "Safety",
+                            subtitle = "Saved before every restore"
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = "Only the latest 5 backups of each type are kept so your phone stays clean.",
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = com.example.awancoalledger.ui.theme.ErrorRed.copy(alpha = 0.10f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = errorMessage,
+                            fontSize = 12.sp,
+                            color = com.example.awancoalledger.ui.theme.ErrorRed,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                Button(
+                    onClick = onChooseFolder,
+                    enabled = !isLoading,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PrimaryBlue,
+                        contentColor = androidx.compose.ui.graphics.Color.White
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = androidx.compose.ui.graphics.Color.White
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Choose Backup Folder",
+                            fontSize = 15.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                TextButton(
+                    onClick = onSkip,
+                    enabled = !isLoading
+                ) {
+                    Text(
+                        text = "Skip for now",
+                        fontSize = 14.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Text(
+                    text = "If you skip, backups stay in the app until you pick a folder in Settings.",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackupSetupInfoRow(
+    icon: ImageVector,
+    tint: androidx.compose.ui.graphics.Color,
+    title: String,
+    subtitle: String
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(tint.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 13.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

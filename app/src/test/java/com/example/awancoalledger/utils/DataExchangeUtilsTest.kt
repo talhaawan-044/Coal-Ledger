@@ -1,8 +1,14 @@
 package com.example.awancoalledger.utils
 
+import com.example.awancoalledger.data.ExpenseCategory
 import com.example.awancoalledger.data.FuelEntry
 import com.example.awancoalledger.data.FuelTrip
 import com.example.awancoalledger.data.MaintenanceEntry
+import com.example.awancoalledger.data.PartyType
+import com.example.awancoalledger.data.PaymentType
+import com.example.awancoalledger.data.ReminderCategory
+import com.example.awancoalledger.data.ReminderPriority
+import com.example.awancoalledger.data.ReminderRecurrence
 import com.example.awancoalledger.data.Vehicle
 import com.example.awancoalledger.data.countsAsFullTank
 import com.example.awancoalledger.viewmodel.features.documentExpiryAlerts
@@ -518,5 +524,151 @@ class DataExchangeUtilsTest {
         assertEquals(1, restored.payments!!.size)
         assertEquals(1, restored.reminders!!.size)
         assertEquals(0, restored.stockEntries!!.size)
+    }
+
+    @Test
+    fun sanitizesLegacyMissingFieldsAcrossAllTables() {
+        val json = """
+            {
+              "parties": [
+                { "id": 1 }
+              ],
+              "entries": [
+                { "id": 1, "partyId": 1, "date": 100 }
+              ],
+              "payments": [
+                { "id": 1, "partyId": 1, "date": 100, "amount": 500.0 }
+              ],
+              "expenses": [
+                { "id": 1, "date": 100, "amount": 250.0 }
+              ],
+              "reminderLists": [
+                { "id": 1 }
+              ],
+              "reminders": [
+                { "id": 1, "listId": 1 }
+              ],
+              "stocks": [
+                { "id": 1 }
+              ],
+              "stockEntries": [
+                { "id": 1, "stockId": 1, "weight": 2.5 }
+              ],
+              "folders": [
+                { "id": 1 }
+              ],
+              "notes": [
+                { "id": 1, "folderId": 1 },
+                { "id": 2, "folderId": 999 }
+              ]
+            }
+        """.trimIndent()
+
+        val restored = DataExchangeUtils.deserializeBackup(json)!!
+        assertEquals(1, restored.parties!!.size)
+        assertTrue(restored.parties!![0].syncId.isNotBlank())
+        assertEquals(PartyType.BUYER, restored.parties!![0].type)
+        assertEquals(PaymentType.THEY_PAID, restored.payments!![0].type)
+        assertTrue(restored.payments!![0].syncId.isNotBlank())
+        assertEquals(ExpenseCategory.OTHERS, restored.expenses!![0].category)
+        assertTrue(restored.expenses!![0].syncId.isNotBlank())
+        assertEquals(ReminderPriority.NONE, restored.reminders!![0].priority)
+        assertEquals(ReminderCategory.GENERAL, restored.reminders!![0].category)
+        assertEquals(ReminderRecurrence.NONE, restored.reminders!![0].recurrence)
+        assertTrue(restored.reminderLists!![0].syncId.isNotBlank())
+        assertTrue(restored.stocks!![0].syncId.isNotBlank())
+        assertTrue(restored.stockEntries!![0].syncId.isNotBlank())
+        assertTrue(restored.folders!![0].syncId.isNotBlank())
+        assertEquals(1, restored.notes!![0].folderId)
+        assertEquals(null, restored.notes!![1].folderId)
+        assertTrue(restored.notes!![0].syncId.isNotBlank())
+    }
+
+    @Test
+    fun parsesMetadataChecksumVerifiedAndMismatch() {
+        val raw = BackupData(
+            parties = listOf(
+                com.example.awancoalledger.data.Party(
+                    id = 1,
+                    name = "Test Buyer",
+                    phone = "",
+                    address = "",
+                    type = PartyType.BUYER,
+                    syncId = "p1",
+                    lastUpdated = 100L
+                )
+            ),
+            vehicles = listOf(
+                Vehicle(
+                    id = 1,
+                    name = "Truck 1",
+                    plateNumber = "ABC-123",
+                    currentMileage = 1000.0,
+                    syncId = "v1",
+                    lastUpdated = 100L
+                )
+            ),
+            settings = mapOf("ownerName" to "Ali")
+        )
+        val withMeta = DataExchangeUtils.withMetadata(raw, appVersion = "2.4.5", exportedAt = 123456789L)
+        val json = DataExchangeUtils.serializeBackup(withMeta)
+
+        val verified = DataExchangeUtils.parseBackupWithPreview(json)!!
+        assertEquals(BackupChecksumStatus.VERIFIED, verified.preview.checksumStatus)
+        assertEquals("2.4.5", verified.preview.appVersion)
+        assertEquals(123456789L, verified.preview.exportedAt)
+        assertEquals(1, verified.preview.parties)
+        assertEquals(1, verified.preview.vehicles)
+        assertEquals(2, verified.preview.totalRecords)
+        assertTrue(verified.preview.hasSettings)
+        assertFalse(verified.preview.hasImages)
+
+        val tampered = json.replace("Test Buyer", "Modified Buyer")
+        val mismatch = DataExchangeUtils.parseBackupWithPreview(tampered)!!
+        assertEquals(BackupChecksumStatus.MISMATCH, mismatch.preview.checksumStatus)
+
+        val legacy = DataExchangeUtils.parseBackupWithPreview("""{"parties":[]}""", fallbackTimestamp = 555L)!!
+        assertEquals(BackupChecksumStatus.LEGACY_NONE, legacy.preview.checksumStatus)
+        assertEquals(555L, legacy.preview.exportedAt)
+    }
+
+    @Test
+    fun retainsLatestFiveBackupsPerCategory() {
+        val entries = (1..7).map { i -> "backup_$i.json" to i.toLong() * 1000L }
+        val toDelete = BackupFolderManager.selectOldestToDelete(entries, maxKeep = 5)
+        assertEquals(listOf("backup_1.json", "backup_2.json"), toDelete)
+
+        val exactFive = entries.takeLast(5)
+        assertTrue(BackupFolderManager.selectOldestToDelete(exactFive, maxKeep = 5).isEmpty())
+    }
+
+    @Test
+    fun buildsDistinctAccountScopedFolderNamesAndMetadata() {
+        assertEquals("local", BackupFolderManager.resolveAccountFolderName(null, null))
+        assertEquals("local", BackupFolderManager.resolveAccountFolderName("a@b.com", ""))
+        val folderA = BackupFolderManager.resolveAccountFolderName("Hamza.Shaukat@gmail.com", "abc123XYZ")
+        val folderB = BackupFolderManager.resolveAccountFolderName("Hamza.Shaukat@gmail.com", "zzz999XYZ")
+        assertTrue(folderA.startsWith("hamza-shaukat_"))
+        assertTrue(folderA != folderB)
+
+        val raw = BackupData(parties = emptyList())
+        val withMeta = DataExchangeUtils.withMetadata(
+            data = raw,
+            appVersion = "2.4.5",
+            exportedAt = 1000L,
+            accountUid = "uid_123",
+            accountEmail = "user@example.com",
+            ownerName = "Ali"
+        )
+        val json = DataExchangeUtils.serializeBackup(withMeta)
+        val peeked = DataExchangeUtils.peekMetadata(json)!!
+        assertEquals("uid_123", peeked.accountUid)
+        assertEquals("user@example.com", peeked.accountEmail)
+        assertEquals("Ali", peeked.ownerName)
+        val verified = DataExchangeUtils.parseBackupWithPreview(json)!!
+        assertEquals(BackupChecksumStatus.VERIFIED, verified.preview.checksumStatus)
+        assertEquals("uid_123", verified.preview.accountUid)
+        assertEquals("user@example.com", verified.preview.accountEmail)
+        assertEquals("Ali", verified.preview.ownerName)
     }
 }

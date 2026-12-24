@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -169,7 +170,7 @@ internal fun LiquidGlassBottomBar(
     } else {
         colors.primary
     }
-    val unselectedColor = contentColor.copy(alpha = 0.88f)
+    val unselectedColor = contentColor.copy(alpha = 0.64f)
     val indicatorColor = if (!glassOn) {
         colors.primary.copy(alpha = 0.14f)
     } else if (isDarkGlass) {
@@ -441,8 +442,14 @@ internal fun LiquidGlassBottomBar(
                                     }
                                 }
                             }
+                            val tabInteraction = remember { MutableInteractionSource() }
+                            val isPressed by tabInteraction.collectIsPressedAsState()
                             val iconScale by animateFloatAsState(
-                                targetValue = if (isSelected) 1.08f else 1f,
+                                targetValue = when {
+                                    isPressed -> 0.92f
+                                    isSelected -> 1.08f
+                                    else -> 1f
+                                },
                                 animationSpec = selectionSpec,
                                 label = "glassTabScale",
                             )
@@ -462,7 +469,7 @@ internal fun LiquidGlassBottomBar(
                                             contentDescription = tab.title
                                         }
                                         .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
+                                            interactionSource = tabInteraction,
                                             indication = null,
                                         ) {
                                             if (!isSelected) {
@@ -492,7 +499,7 @@ internal fun LiquidGlassBottomBar(
                                             color = tint,
                                             fontSize = 10.sp,
                                             lineHeight = 11.sp,
-                                            fontWeight = FontWeight.Bold,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                             maxLines = 1,
                                             softWrap = false,
                                             overflow = TextOverflow.Ellipsis,
@@ -599,22 +606,37 @@ private fun SolidIosBottomBar(
 ) {
     val colors = MaterialTheme.colorScheme
     val isDark = colors.surface.luminance() < 0.5f
+    val reduceMotion = rememberReduceMotion()
+    val selectionSpec: AnimationSpec<Float> = if (reduceMotion) snap() else GlassSpring
     val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     val layoutDirection = LocalLayoutDirection.current
     val isRtl = layoutDirection == LayoutDirection.Rtl
+    val scope = rememberCoroutineScope()
     val pillAnim = remember { Animatable(selectedIndex.toFloat()) }
+    var lastHapticTab by remember { mutableIntStateOf(selectedIndex) }
+    var isDragging by remember { mutableStateOf(false) }
+
+    val currentTabs by rememberUpdatedState(tabs)
+    val currentSelectedIndex by rememberUpdatedState(selectedIndex)
+    val currentOnTabSelected by rememberUpdatedState(onTabSelected)
+    val currentIsRtl by rememberUpdatedState(isRtl)
 
     LaunchedEffect(selectedIndex) {
-        pillAnim.animateTo(
-            selectedIndex.toFloat(),
-            GlassSpring,
-        )
+        if (!isDragging) {
+            if (reduceMotion) {
+                pillAnim.snapTo(selectedIndex.toFloat())
+            } else {
+                pillAnim.animateTo(selectedIndex.toFloat(), GlassSpring)
+            }
+            lastHapticTab = selectedIndex
+        }
     }
 
     val pillColor = if (isDark) {
-        Color.White.copy(alpha = 0.10f)
+        colors.primary.copy(alpha = 0.16f)
     } else {
-        colors.primary.copy(alpha = 0.11f)
+        colors.primary.copy(alpha = 0.12f)
     }
 
     Surface(
@@ -643,11 +665,12 @@ private fun SolidIosBottomBar(
                             val tabW = size.width / count
                             val visualVal = if (isRtl) (count - 1) - pillAnim.value else pillAnim.value
                             val inset = 4.dp.toPx()
+                            val pillHeight = size.height - 4.dp.toPx()
                             drawRoundRect(
                                 color = pillColor,
                                 topLeft = Offset(visualVal * tabW + inset, 2.dp.toPx()),
-                                size = Size((tabW - inset * 2f).coerceAtLeast(0f), size.height - 4.dp.toPx()),
-                                cornerRadius = CornerRadius(26.dp.toPx())
+                                size = Size((tabW - inset * 2f).coerceAtLeast(0f), pillHeight),
+                                cornerRadius = CornerRadius(pillHeight / 2f)
                             )
                         }
                 )
@@ -655,52 +678,89 @@ private fun SolidIosBottomBar(
                     modifier = Modifier
                         .fillMaxSize()
                         .selectableGroup()
-                        .pointerInput(tabs) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                var cancelled = false
-                                var upPos = down.position
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id }
-                                        ?: event.changes.firstOrNull()
-                                    if (change == null) {
-                                        cancelled = true
-                                        break
+                        .pointerInput(Unit) {
+                            var startPos = 0f
+                            var totalDelta = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    isDragging = true
+                                    startPos = pillAnim.value
+                                    totalDelta = 0f
+                                    lastHapticTab = currentSelectedIndex
+                                },
+                                onDragCancel = {
+                                    isDragging = false
+                                    scope.launch {
+                                        if (reduceMotion) pillAnim.snapTo(currentSelectedIndex.toFloat())
+                                        else pillAnim.animateTo(currentSelectedIndex.toFloat(), GlassSpring)
                                     }
-                                    upPos = change.position
-                                    if (!change.pressed) {
-                                        change.consume()
-                                        break
+                                },
+                                onDragEnd = {
+                                    isDragging = false
+                                    val count = currentTabs.size
+                                    if (count == 0) return@detectHorizontalDragGestures
+                                    val targetIdx = pillAnim.value.roundToInt().coerceIn(0, count - 1)
+                                    scope.launch {
+                                        if (reduceMotion) pillAnim.snapTo(targetIdx.toFloat())
+                                        else pillAnim.animateTo(targetIdx.toFloat(), GlassSpring)
+                                    }
+                                    if (targetIdx != currentSelectedIndex) {
+                                        currentOnTabSelected(currentTabs[targetIdx])
+                                    }
+                                },
+                                onHorizontalDrag = { _, delta ->
+                                    val count = currentTabs.size
+                                    if (count <= 1 || size.width <= 0) return@detectHorizontalDragGestures
+                                    val tabW = size.width.toFloat() / count
+                                    val dir = if (currentIsRtl) -1f else 1f
+                                    totalDelta += delta * dir
+                                    val target = (startPos + totalDelta / tabW).coerceIn(0f, (count - 1).toFloat())
+                                    scope.launch { pillAnim.snapTo(target) }
+                                    val approx = target.roundToInt().coerceIn(0, count - 1)
+                                    if (approx != lastHapticTab) {
+                                        performSelectionTick(view)
+                                        lastHapticTab = approx
                                     }
                                 }
-                                if (!cancelled && size.width > 0) {
-                                    val tabW = size.width.toFloat() / tabs.size.coerceAtLeast(1)
-                                    val visIdx = (upPos.x / tabW).toInt().coerceIn(0, tabs.lastIndex)
-                                    val targetIdx = if (isRtl) tabs.lastIndex - visIdx else visIdx
-                                    if (targetIdx != selectedIndex) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onTabSelected(tabs[targetIdx])
-                                    }
-                                }
-                            }
+                            )
                         },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     tabs.forEachIndexed { index, tab ->
                         val isSelected = index == selectedIndex
+                        val interaction = remember { MutableInteractionSource() }
+                        val isPressed by interaction.collectIsPressedAsState()
                         val tint by animateColorAsState(
-                            targetValue = if (isSelected) colors.primary else colors.onSurfaceVariant,
+                            targetValue = if (isSelected) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.72f),
                             label = "SolidTabTint"
+                        )
+                        val iconScale by animateFloatAsState(
+                            targetValue = when {
+                                isPressed -> 0.92f
+                                isSelected -> 1.07f
+                                else -> 1f
+                            },
+                            animationSpec = selectionSpec,
+                            label = "SolidTabScale"
                         )
                         Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
+                                .clip(RoundedCornerShape(percent = 50))
                                 .semantics {
                                     role = Role.Tab
                                     selected = isSelected
                                     contentDescription = tab.title
+                                }
+                                .clickable(
+                                    interactionSource = interaction,
+                                    indication = null
+                                ) {
+                                    if (!isSelected) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onTabSelected(tab)
+                                    }
                                 },
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
@@ -709,7 +769,12 @@ private fun SolidIosBottomBar(
                                 imageVector = tab.icon,
                                 contentDescription = null,
                                 tint = tint,
-                                modifier = Modifier.size(23.dp)
+                                modifier = Modifier
+                                    .size(23.dp)
+                                    .graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    }
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
@@ -717,7 +782,7 @@ private fun SolidIosBottomBar(
                                 color = tint,
                                 fontSize = 10.sp,
                                 lineHeight = 11.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
