@@ -11,6 +11,11 @@ import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.tasks.await
 import android.util.Log
 import com.example.awancoalledger.data.*
+import com.example.awancoalledger.ui.screens.SAVED_PLACES_COLLECTION
+import com.example.awancoalledger.ui.screens.SAVED_ROUTES_COLLECTION
+import com.example.awancoalledger.ui.screens.placeToFirestoreMap
+import com.example.awancoalledger.ui.screens.routeToFirestoreMap
+import com.example.awancoalledger.ui.screens.tripLibraryStore
 import com.example.awancoalledger.utils.DataExchangeUtils
 
 class SyncWorker(
@@ -29,7 +34,7 @@ class SyncWorker(
         
         val userId = auth.currentUser?.uid ?: return Result.failure()
 
-        val map = getMapForEntity(dao, collection, syncId, context, app)
+        val map = getMapForEntity(dao, collection, syncId, userId, context, app)
         
         if (map == null) {
             // Entity might have been completely hard deleted locally or never existed
@@ -47,7 +52,7 @@ class SyncWorker(
         }
     }
 
-    private suspend fun getMapForEntity(dao: LedgerDao, collection: String, syncId: String, context: Context, app: LedgerApplication): Map<String, Any>? {
+    private suspend fun getMapForEntity(dao: LedgerDao, collection: String, syncId: String, userId: String, context: Context, app: LedgerApplication): Map<String, Any>? {
         return when (collection) {
             "parties" -> {
                 val p = dao.getPartyBySyncId(syncId) ?: return null
@@ -154,6 +159,13 @@ class SyncWorker(
                     "date" to e.date, "syncId" to e.syncId, "lastUpdated" to e.lastUpdated
                 )
                 data["isRoundTrip"] = e.trip?.isRoundTrip ?: FieldValue.delete()
+                data["tripSource"] = e.trip?.tripSource ?: FieldValue.delete()
+                data["tripRoadLabel"] = e.trip?.tripRoadLabel ?: FieldValue.delete()
+                data["tripMotorway"] = e.trip?.tripMotorway ?: FieldValue.delete()
+                data["tripAvoidMotorways"] = e.trip?.tripAvoidMotorways ?: FieldValue.delete()
+                data["tripCosts"] = e.trip?.tripCosts?.encode() ?: FieldValue.delete()
+                data["tripOdometerLinked"] = e.trip?.tripOdometerLinked ?: FieldValue.delete()
+                data["tripOdometerEstimated"] = e.trip?.tripOdometerEstimated ?: FieldValue.delete()
                 data["note"] = e.note?.trim()?.takeIf { it.isNotEmpty() } ?: FieldValue.delete()
                 data
             }
@@ -220,6 +232,14 @@ class SyncWorker(
                 data["logoBase64"] = DataExchangeUtils.fileToBase64(context, "company_logo.png") ?: ""
                 data["signatureBase64"] = DataExchangeUtils.fileToBase64(context, "signature.png") ?: ""
                 data
+            }
+            SAVED_PLACES_COLLECTION -> {
+                val library = tripLibraryStore(context, userId).access()
+                placeToFirestoreMap(library, syncId)
+            }
+            SAVED_ROUTES_COLLECTION -> {
+                val library = tripLibraryStore(context, userId).access()
+                routeToFirestoreMap(library, syncId, FieldValue.delete())
             }
             else -> null
         }

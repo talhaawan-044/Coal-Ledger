@@ -12,6 +12,15 @@ import kotlin.ExperimentalStdlibApi
 
 import android.content.Context
 import com.example.awancoalledger.utils.DataExchangeUtils
+import com.example.awancoalledger.ui.screens.SAVED_PLACES_COLLECTION
+import com.example.awancoalledger.ui.screens.SAVED_ROUTES_COLLECTION
+import com.example.awancoalledger.ui.screens.applyRemotePlaceToLibrary
+import com.example.awancoalledger.ui.screens.applyRemoteRouteToLibrary
+import com.example.awancoalledger.ui.screens.removeRemotePlaceFromLibrary
+import com.example.awancoalledger.ui.screens.removeRemoteRouteFromLibrary
+import com.example.awancoalledger.ui.screens.savedPlaceSyncId
+import com.example.awancoalledger.ui.screens.savedRouteSyncId
+import com.example.awancoalledger.ui.screens.tripLibraryStore
 import androidx.room.withTransaction
 
 @OptIn(ExperimentalStdlibApi::class)
@@ -151,6 +160,27 @@ class SyncManager(
                                     }
                                 }
                                 "settings" -> applySettingsFromFirestore(data)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Pull account-scoped saved places & offline routes into TripLibraryStore
+            val libraryStore = tripLibraryStore(context, userId)
+            for (collection in listOf(SAVED_PLACES_COLLECTION, SAVED_ROUTES_COLLECTION)) {
+                val snapshot = firestore.collection("users").document(userId)
+                    .collection(collection).get().await()
+                syncMutex.withLock {
+                    snapshot.documents.forEach { doc ->
+                        val data = doc.data ?: return@forEach
+                        val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: doc.id
+                        val lastUpdated = data.longOrZero("lastUpdated")
+                        libraryStore.applyRemote { lib ->
+                            if (collection == SAVED_PLACES_COLLECTION) {
+                                applyRemotePlaceToLibrary(lib, syncId, data, lastUpdated)
+                            } else {
+                                applyRemoteRouteToLibrary(lib, syncId, data, lastUpdated)
                             }
                         }
                     }
@@ -433,6 +463,43 @@ class SyncManager(
                     applySettingsFromFirestore(change.document.data)
                 }
             }
+        }
+
+        for (collection in listOf(SAVED_PLACES_COLLECTION, SAVED_ROUTES_COLLECTION)) {
+            val listener = firestore.collection("users").document(userId).collection(collection)
+                .addSnapshotListener { snapshot, e ->
+                    if (e != null) {
+                        Log.w("SyncManager", "Listen failed for $collection", e)
+                        return@addSnapshotListener
+                    }
+                    val changes = snapshot?.documentChanges ?: return@addSnapshotListener
+                    scope.launch {
+                        syncMutex.withLock {
+                            if (generation != activeSyncGeneration) return@withLock
+                            val store = tripLibraryStore(context, userId)
+                            changes.forEach { change ->
+                                val data = change.document.data
+                                val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: change.document.id
+                                if (change.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
+                                    store.applyRemote { lib ->
+                                        if (collection == SAVED_PLACES_COLLECTION) removeRemotePlaceFromLibrary(lib, syncId)
+                                        else removeRemoteRouteFromLibrary(lib, syncId)
+                                    }
+                                    return@forEach
+                                }
+                                val lastUpdated = data.longOrZero("lastUpdated")
+                                store.applyRemote { lib ->
+                                    if (collection == SAVED_PLACES_COLLECTION) {
+                                        applyRemotePlaceToLibrary(lib, syncId, data, lastUpdated)
+                                    } else {
+                                        applyRemoteRouteToLibrary(lib, syncId, data, lastUpdated)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            listeners.add(listener)
         }
 
         listenToCollection(userId, "vehicles") { changes ->
@@ -820,7 +887,16 @@ class SyncManager(
         val isRoundTrip = data["isRoundTrip"] as? Boolean
         dao.insertFuelEntry(FuelEntry(
             trip = if (!from.isNullOrBlank() && !to.isNullOrBlank() && km != null && km.isFinite() && km > 0)
-                FuelTrip(from, to, km, via, isRoundTrip) else null,
+                FuelTrip(
+                    from, to, km, via, isRoundTrip,
+                    tripSource = data["tripSource"] as? String,
+                    tripRoadLabel = data["tripRoadLabel"] as? String,
+                    tripMotorway = data["tripMotorway"] as? Boolean,
+                    tripAvoidMotorways = data["tripAvoidMotorways"] as? Boolean,
+                    tripCosts = TripCosts.decode(data["tripCosts"] as? String),
+                    tripOdometerLinked = data["tripOdometerLinked"] as? Boolean,
+                    tripOdometerEstimated = data["tripOdometerEstimated"] as? Boolean
+                ) else null,
             id = localId,
             vehicleId = vehicleId,
             mileage = mileage, liters = liters, amount = amount,
@@ -1243,6 +1319,12 @@ class SyncManager(
             allMaintenance.forEach { uploadMaintenanceEntryInternal(userId, it) }
 
             uploadSettingsInternal(userId)
+
+            val tripLibrary = tripLibraryStore(context, userId).access()
+            val placeIds = tripLibrary.places.map(::savedPlaceSyncId) + tripLibrary.deletedPlaces.orEmpty().keys
+            placeIds.distinct().forEach { enqueueSyncWorker(SAVED_PLACES_COLLECTION, it) }
+            val routeIds = tripLibrary.routes.map(::savedRouteSyncId) + tripLibrary.deletedRoutes.orEmpty().keys
+            routeIds.distinct().forEach { enqueueSyncWorker(SAVED_ROUTES_COLLECTION, it) }
             
             val details = StringBuilder().apply {
                 append("Items Synced to Cloud:\n\n")
@@ -1257,7 +1339,9 @@ class SyncManager(
                 append("• Reminders: ${allReminders.size}\n")
                 append("• Vehicles: ${allVehicles.size}\n")
                 append("• Fuel Entries: ${allFuel.size}\n")
-                append("• Maintenance: ${allMaintenance.size}")
+                append("• Maintenance: ${allMaintenance.size}\n")
+                append("• Saved Places: ${tripLibrary.places.size}\n")
+                append("• Saved Routes: ${tripLibrary.routes.size}")
             }.toString()
             
             repository.logNotification("Sync Completed", "Data synced with cloud successfully", NotificationType.SYNC, details)
