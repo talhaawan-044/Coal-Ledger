@@ -1,4 +1,4 @@
-# Day 2 Day Ledger (v2.3.0)
+# Coal Ledger (v2.5.0)
 
 A comprehensive, offline-first business management application built for the modern coal trading industry. Day 2 Day Ledger replaces paper khatas and scattered spreadsheets with a single, secure Android app. Featuring a stunning, premium iOS-inspired aesthetic, it handles party ledgers, inventory tracking, expense management, fleet maintenance, reminders, and notes -- all synced to the cloud when you choose.
 
@@ -11,6 +11,18 @@ A comprehensive, offline-first business management application built for the mod
   <img src="https://img.shields.io/badge/Min_SDK-26-10B981?style=for-the-badge" />
   <img src="https://img.shields.io/badge/Target_SDK-35-3B82F6?style=for-the-badge" />
 </p>
+
+---
+
+## What's New in Version 2.5.0
+
+This release introduces a major overhaul to the Vehicle Garage & Trip Planner, adds an offline Pakistan places database with Google Maps share support, expands cloud sync for trips and saved locations, and refreshes the iOS Settings experience.
+
+- **Trip Planner & Interactive Maps:** Plan road routes with motorway/avoid-motorway options, view route geometry on an interactive map with cached OSM tiles, and save routes for offline reuse.
+- **Trip Economics & Fuel Receipts:** Track per-trip costs (fuel, tolls, driver, loading/unloading, other fees), tonnage, freight revenue, profit, and margins. Fuel entry now supports smart 2-of-3 receipt math (amount, liters, price), partial fills, and linked odometer estimates.
+- **Offline Pakistan Places & Google Maps Share Import:** Bundled offline SQLite places database (`pakistan_places.db.gz`) for instant city/town search without internet, plus share-to-app import directly from Google Maps links into Saved Locations.
+- **Expanded Firestore Cloud Sync:** Backward-compatible Room migrations (`v25 → v28`) add route metadata and `TripCosts` to `fuel_entries`. Saved places and offline routes now sync per-document to Firestore (`saved_places`, `saved_routes`) with compact polyline-encoded geometry, soft deletes, and last-write-wins conflict resolution.
+- **Refined iOS Settings UI:** Reorganized into **Account & Data** and **App** sections with unified soft-tinted vector icon badges, improved Light & Dark mode contrast, and a dedicated **Saved Locations** sheet for managing favorites and offline routes.
 
 ---
 
@@ -77,9 +89,9 @@ Operating entirely offline via Room Database as the single source of truth, it e
 
 ### Dashboard and Settings
 
-| Home Dashboard | Settings (Cloud and Profile) | Settings (Security and Data) |
+| Home Dashboard | Settings (Light) | Settings (Dark) |
 |:-:|:-:|:-:|
-| <img src="Screenshots/Home_Dashboard_Screen.jpg" width="250"/> | <img src="Screenshots/Settings_Top_Screen.jpg" width="250"/> | <img src="Screenshots/Settings_Bottom_Screen.jpg" width="250"/> |
+| <img src="Screenshots/Home_Dashboard_Screen.jpg" width="250"/> | <img src="Screenshots/Settings_Light_Screen.png" width="250"/> | <img src="Screenshots/Settings_Dark_Screen.png" width="250"/> |
 
 ### Contacts and Expenses
 
@@ -87,7 +99,7 @@ Operating entirely offline via Room Database as the single source of truth, it e
 |:-:|:-:|:-:|
 | <img src="Screenshots/Contacts_Parties_Screen.jpg" width="250"/> | <img src="Screenshots/Add_Party_BottomSheet.jpg" width="250"/> | <img src="Screenshots/Expenses_Screen.jpg" width="250"/> |
 
-### Inventory and Notes
+### Inventory and Expenses
 
 | Add New Expense | Inventory / Stock | Initialize Mine |
 |:-:|:-:|:-:|
@@ -95,11 +107,15 @@ Operating entirely offline via Room Database as the single source of truth, it e
 
 ### Fleet and Notes
 
-| Notes / Folders | Vehicle Garage | Add New Vehicle |
+| Vehicle Garage (Light) | Vehicle Garage (Dark) | Add New Vehicle |
 |:-:|:-:|:-:|
-| <img src="Screenshots/Notes_Folders_Screen.jpg" width="250"/> | <img src="Screenshots/Garage_Vehicle_Screen.jpg" width="250"/> | <img src="Screenshots/Add_Vehicle_BottomSheet.jpg" width="250"/> |
+| <img src="Screenshots/Garage_Vehicle_Light_Screen.png" width="250"/> | <img src="Screenshots/Garage_Vehicle_Dark_Screen.png" width="250"/> | <img src="Screenshots/Add_Vehicle_BottomSheet.jpg" width="250"/> |
 
-> **Note:** Screenshots are continually updated to reflect the latest v2.0 design language.
+| Notes / Folders |
+|:-:|
+| <img src="Screenshots/Notes_Folders_Screen.jpg" width="250"/> |
+
+> **Note:** Settings and Vehicle Garage screenshots reflect the latest **v2.5.0** UI captured directly on device (Light & Dark modes).
 
 ---
 
@@ -208,14 +224,15 @@ The single source of truth is the Room database. All write operations follow a s
 ```text
 app/src/main/java/com/example/awancoalledger/
 |-- data/
-|   |-- DataModels.kt         # 13 Room entities (Party, LedgerEntry, Payment, Expense, Stock, etc.)
+|   |-- DataModels.kt         # Room entities (Party, LedgerEntry, Payment, Expense, Stock, Vehicle, FuelEntry, etc.)
+|   |-- TripCosts.kt          # Per-trip transport cost, revenue, profit, and tonnage breakdown
 |   |-- Enums.kt              # Shared enumerations
 |   |-- LedgerDao.kt          # Room DAO with Flow-based queries
-|   |-- LedgerDatabase.kt     # Room database definition
+|   |-- LedgerDatabase.kt     # Room database definition (v28 with additive migrations)
 |   |-- LedgerRepository.kt   # Repository pattern wrapping DAO
 |   |-- SettingsRepository.kt # SharedPreferences wrapper with Flow support
 |   |-- FirebaseManager.kt    # Firebase Auth and Storage operations
-|   |-- SyncManager.kt        # Real-time Firestore sync engine (48KB)
+|   |-- SyncManager.kt        # Real-time Firestore sync engine
 |   '-- Converters.kt         # Room type converters
 |
 |-- viewmodel/
@@ -230,12 +247,19 @@ app/src/main/java/com/example/awancoalledger/
 |   |   |-- ExpensesScreen.kt         # Expense tracking
 |   |   |-- InventoryScreen.kt        # Coal stock management
 |   |   |-- StockDetailScreen.kt      # Per-mine stock detail
-|   |   |-- VehicleTrackerScreen.kt   # Fleet management (1010 lines)
+|   |   |-- VehicleTrackerScreen.kt   # Fleet management, fuel logs & trip insights
+|   |   |-- FuelTripFields.kt         # Trip planner, route selection & cost breakdown
+|   |   |-- TripMap.kt                # Interactive map with cached OSM tiles
+|   |   |-- TripLibrary.kt            # Saved favorite places & offline routes store
+|   |   |-- TripLibrarySync.kt        # Firestore sync & polyline encoding for TripLibrary
+|   |   |-- PakistanPlacesDb.kt       # Offline SQLite Pakistan places lookup
+|   |   |-- MapsLinkParser.kt         # Google Maps share-link parser & resolver
 |   |   |-- NotesScreen.kt            # Notes listing
-|   |   |-- NoteEditorScreen.kt       # Rich text editor (1753 lines)
+|   |   |-- NoteEditorScreen.kt       # Rich text editor
 |   |   |-- FoldersScreen.kt          # Folder management
 |   |   |-- RemindersScreen.kt        # Reminder management
-|   |   |-- SettingsScreen.kt         # App configuration (1201 lines)
+|   |   |-- SettingsScreen.kt         # App configuration hub
+|   |   |-- settings/                 # Modular settings sheets (Saved Locations, Backups, Privacy, Preferences)
 |   |   |-- LoginScreen.kt            # Auth dialog (Google + Email)
 |   |   '-- LockScreen.kt             # PIN and biometric lock
 |   |-- components/                   # Reusable Compose widgets
@@ -252,6 +276,7 @@ app/src/main/java/com/example/awancoalledger/
 |   '-- Extensions.kt         # Kotlin extension functions
 |
 '-- workers/
+    |-- SyncWorker.kt         # WorkManager reliable Firestore document uploader
     '-- BackupWorker.kt       # WorkManager periodic backup task
 ```
 
