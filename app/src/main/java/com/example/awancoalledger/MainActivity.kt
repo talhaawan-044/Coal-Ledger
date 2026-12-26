@@ -100,6 +100,7 @@ import com.example.awancoalledger.ui.theme.PrimaryBlue
 import com.example.awancoalledger.ui.theme.SurfaceColor
 import com.example.awancoalledger.viewmodel.LedgerViewModelFactory
 import androidx.compose.animation.*
+import kotlinx.coroutines.launch
 
 import dev.chrisbanes.haze.*
 import androidx.compose.animation.core.*
@@ -109,6 +110,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleSharedLocationIntent(intent)
         
         val database = LedgerDatabase.getDatabase(this)
         val repository = LedgerRepository(database.ledgerDao())
@@ -355,9 +357,24 @@ class MainActivity : FragmentActivity() {
                     )
                 } else {
                     MainAppContainer(factory, appBackdrop)
+                    SharedPlacePromptHost(appContext)
                 }
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleSharedLocationIntent(intent)
+    }
+
+    private fun handleSharedLocationIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            com.example.awancoalledger.ui.screens.SharedPlaceInbox.submit(
+                intent.getStringExtra(Intent.EXTRA_TEXT)
+            )
         }
     }
 
@@ -725,6 +742,145 @@ fun PlaceholderScreen(title: String) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(contentAlignment = Alignment.Center) {
             Text("$title Screen Coming Soon", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun SharedPlacePromptHost(context: Context) {
+    val pendingRaw by com.example.awancoalledger.ui.screens.SharedPlaceInbox.pending.collectAsState()
+    val raw = pendingRaw ?: return
+    val scope = rememberCoroutineScope()
+
+    var resolving by remember(raw) { mutableStateOf(true) }
+    var resolved by remember(raw) { mutableStateOf<com.example.awancoalledger.ui.screens.PlacePoint?>(null) }
+    var placeName by remember(raw) { mutableStateOf("") }
+    var manualCoords by remember(raw) { mutableStateOf("") }
+    var saving by remember(raw) { mutableStateOf(false) }
+
+    LaunchedEffect(raw) {
+        val result = com.example.awancoalledger.ui.screens.resolveGoogleMapsLinkWithHint(raw)
+        resolved = result.place
+        placeName = result.place?.title ?: result.nameHint.orEmpty()
+        resolving = false
+    }
+
+    val parsedManual = remember(manualCoords) {
+        if (manualCoords.isBlank()) null
+        else com.example.awancoalledger.ui.screens.parseMapsLocation(manualCoords)
+    }
+    val activePoint = resolved ?: parsedManual
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = {
+            if (!saving) com.example.awancoalledger.ui.screens.SharedPlaceInbox.consume()
+        }
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Save Shared Place",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (resolving) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Text(
+                            text = "Reading Google Maps link…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    if (resolved == null) {
+                        Text(
+                            text = "This link didn't include exact coordinates. Long-press the spot in Google Maps to copy the numbers (like 32.6594, 72.5517) and paste them below.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = manualCoords,
+                            onValueChange = { manualCoords = it },
+                            label = { Text("Coordinates (lat, lon)") },
+                            placeholder = { Text("32.6594, 72.5517") },
+                            singleLine = true,
+                            isError = manualCoords.isNotBlank() && parsedManual == null,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    activePoint?.let { point ->
+                        Text(
+                            text = String.format(java.util.Locale.US, "%.5f, %.5f", point.lat, point.lon),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedTextField(
+                        value = placeName,
+                        onValueChange = { placeName = it },
+                        label = { Text("Place name") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            enabled = !saving,
+                            onClick = { com.example.awancoalledger.ui.screens.SharedPlaceInbox.consume() }
+                        ) {
+                            Text("Cancel")
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Button(
+                            enabled = !saving && activePoint != null && placeName.isNotBlank(),
+                            shape = RoundedCornerShape(50),
+                            onClick = {
+                                val point = activePoint ?: return@Button
+                                saving = true
+                                val savedPoint = point.copy(
+                                    title = placeName.trim(),
+                                    subtitle = "Saved pin · Pakistan"
+                                )
+                                scope.launch {
+                                    try {
+                                        com.example.awancoalledger.ui.screens.saveSharedFavoritePlace(context, savedPoint)
+                                        Toast.makeText(context, "Saved \"${savedPoint.title}\" to Favorites", Toast.LENGTH_SHORT).show()
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "Could not save place", Toast.LENGTH_SHORT).show()
+                                    } finally {
+                                        saving = false
+                                        com.example.awancoalledger.ui.screens.SharedPlaceInbox.consume()
+                                    }
+                                }
+                            }
+                        ) {
+                            Text("Save")
+                        }
+                    }
+                }
+            }
         }
     }
 }
