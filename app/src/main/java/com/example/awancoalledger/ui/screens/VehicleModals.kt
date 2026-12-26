@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -20,13 +21,26 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,8 +51,10 @@ import com.example.awancoalledger.data.Vehicle
 import com.example.awancoalledger.data.countsAsFullTank
 import com.example.awancoalledger.ui.components.DeleteConfirmationDialog
 import com.example.awancoalledger.ui.components.IOSDatePickerSheet
+import com.example.awancoalledger.ui.components.IosSwitch
 import com.example.awancoalledger.ui.components.PremiumInput
 import com.example.awancoalledger.ui.theme.ErrorRed
+import com.example.awancoalledger.ui.theme.iOSGreen
 import com.example.awancoalledger.ui.theme.iOSOrange
 import com.example.awancoalledger.viewmodel.features.MaintenanceCategory
 import java.text.SimpleDateFormat
@@ -854,39 +870,25 @@ fun LogEntryModal(
         )
     }
 
-    var mileage by remember(entry) {
-        mutableStateOf(
-                when (entry) {
-                    is FuelEntry -> formatEditableNumber(entry.mileage)
-                    is MaintenanceEntry -> formatEditableNumber(entry.mileage)
-                    else -> ""
-                }
-        )
+    val odometer = remember(entry) {
+        val initial = when (entry) {
+            is FuelEntry -> formatEditableNumber(entry.mileage)
+            is MaintenanceEntry -> formatEditableNumber(entry.mileage)
+            else -> ""
+        }
+        TripOdometer(initial, (entry as? FuelEntry)?.trip)
     }
-    var liters by remember(entry) {
-        mutableStateOf(if (entry is FuelEntry) formatEditableNumber(entry.liters) else "")
+    var receipt by remember(entry) {
+        mutableStateOf(FuelReceipt.initial(entry as? FuelEntry, lastFuelPrice))
     }
-    var amount by remember(entry) {
-        mutableStateOf(
-                when (entry) {
-                    is FuelEntry -> formatEditableNumber(entry.amount)
-                    is MaintenanceEntry -> formatEditableNumber(entry.cost)
-                    else -> ""
-                }
-        )
+    var maintenanceCost by remember(entry) {
+        mutableStateOf((entry as? MaintenanceEntry)?.cost?.let(::formatEditableNumber).orEmpty())
     }
-    var pricePerLiter by remember(entry) {
-        mutableStateOf(
-                when {
-                    entry is FuelEntry && entry.liters > 0 && entry.amount > 0 ->
-                            formatRoundedNumber(entry.amount / entry.liters)
-                    entry == null && lastFuelPrice != null && lastFuelPrice > 0 ->
-                            formatRoundedNumber(lastFuelPrice)
-                    else -> ""
-                }
-        )
-    }
-    var autoCalcField by remember(entry) { mutableStateOf<String?>(null) }
+    val amount = if (mode == 0) receipt.amount else maintenanceCost
+    val odometerFocus = remember { FocusRequester() }
+    val totalFocus = remember { FocusRequester() }
+    val litersFocus = remember { FocusRequester() }
+    val compact = LocalConfiguration.current.screenHeightDp < 700
     var desc by remember(entry) {
         mutableStateOf(if (entry is MaintenanceEntry) entry.description else "")
     }
@@ -917,37 +919,18 @@ fun LogEntryModal(
     }
 
     var attemptedSave by remember(entry) { mutableStateOf(false) }
-    val optionalMileage = mode == 2 && mileage.isBlank()
-    val reading =
-            if (optionalMileage) 0.0
-            else parseFlexibleNumber(mileage)?.takeIf { it >= 0 }
-    val cost = parseFlexibleNumber(amount)?.takeIf { it >= 0 }
-    val trip = remember(entry) { TripDraft((entry as? FuelEntry)?.trip, defaultAvoidMotorways = vehicleType == "BIKE") }
-    val tripAnchorInfo = remember(entry, previous, currentOdometer) {
-        if (entry is FuelEntry) {
-            val prevFill = previous
-                .filter { it.id != entry.id && it.mileage > 0 && it.mileage < entry.mileage }
-                .maxByOrNull { it.mileage }
-                ?.mileage
-            val savedTripKm = entry.trip?.tripKm?.takeIf { it.isFinite() && it > 0 }
-            val derivedBase = savedTripKm
-                ?.takeIf { entry.mileage > it }
-                ?.let { kotlin.math.round(entry.mileage - it) }
-            when {
-                prevFill != null && derivedBase != null && kotlin.math.abs(derivedBase - prevFill) <= 2.0 ->
-                    prevFill to true
-                derivedBase != null && (prevFill == null || derivedBase > prevFill) ->
-                    derivedBase to true
-                prevFill != null -> prevFill to false
-                else -> 0.0 to false
-            }
-        } else {
-            currentOdometer to false
-        }
+    val effectivePrice = parseFlexibleNumber(receipt.price)?.takeIf { it > 0 } ?: lastFuelPrice
+    val trip = remember(entry, vehicleType) { TripDraft((entry as? FuelEntry)?.trip, defaultAvoidMotorways = vehicleType == "BIKE") }
+    val tripBaseOdometer = remember(entry, previous, currentOdometer) {
+        tripOdometerBase(entry as? FuelEntry, previous, currentOdometer)
     }
-    val tripBaseOdometer = tripAnchorInfo.first
-    var odometerLinkedToTrip by remember(entry) { mutableStateOf(tripAnchorInfo.second) }
-    val volume = parseFlexibleNumber(liters)?.takeIf { it > 0 }
+    val tripActive = mode == 0 && trip.enabled
+    val odometerLinkedToTrip = odometer.linked && tripActive && tripBaseOdometer > 0
+    val mileage = odometer.display(tripActive, tripBaseOdometer, trip.parsedKm())
+    val optionalMileage = mode == 2 && mileage.isBlank()
+    val reading = if (optionalMileage) 0.0 else parseFlexibleNumber(mileage)?.takeIf { it >= 0 }
+    val cost = parseFlexibleNumber(amount)?.takeIf { it >= 0 }
+    val volume = parseFlexibleNumber(receipt.liters)?.takeIf { it > 0 }
     val odometerWarning =
             if (entry == null && currentOdometer > 0 && reading != null && !optionalMileage) {
                 when {
@@ -961,331 +944,345 @@ fun LogEntryModal(
                 }
             } else null
 
-    fun onLitersChanged(newValue: String) {
-        liters = newValue
-        val l = parseFlexibleNumber(newValue)?.takeIf { it > 0 }
-        if (l == null) {
-            if (newValue.isBlank()) {
-                when (autoCalcField) {
-                    "cost" -> { amount = ""; autoCalcField = null }
-                    "price" -> { pricePerLiter = ""; autoCalcField = null }
-                }
-            }
-            return
-        }
-        val p = parseFlexibleNumber(pricePerLiter)?.takeIf { it > 0 }
-        val c = parseFlexibleNumber(amount)?.takeIf { it > 0 }
-        if (p != null && (amount.isBlank() || autoCalcField == "cost")) {
-            amount = formatRoundedNumber(l * p)
-            autoCalcField = "cost"
-        } else if (c != null) {
-            pricePerLiter = formatRoundedNumber(c / l)
-            autoCalcField = "price"
-        }
-    }
-
-    fun onCostChanged(newValue: String) {
-        amount = newValue
-        val c = parseFlexibleNumber(newValue)?.takeIf { it > 0 }
-        if (c == null) {
-            if (mode == 0 && newValue.isBlank()) {
-                when (autoCalcField) {
-                    "liters" -> { liters = ""; autoCalcField = null }
-                    "price" -> { pricePerLiter = ""; autoCalcField = null }
-                }
-            }
-            return
-        }
-        val p = parseFlexibleNumber(pricePerLiter)?.takeIf { it > 0 }
-        val l = parseFlexibleNumber(liters)?.takeIf { it > 0 }
-        if (mode == 0) {
-            if (p != null && (liters.isBlank() || autoCalcField == "liters")) {
-                liters = formatRoundedNumber(c / p)
-                autoCalcField = "liters"
-            } else if (l != null) {
-                pricePerLiter = formatRoundedNumber(c / l)
-                autoCalcField = "price"
-            }
-        }
-    }
-
-    fun onPriceChanged(newValue: String) {
-        pricePerLiter = newValue
-        val p = parseFlexibleNumber(newValue)?.takeIf { it > 0 }
-        if (p == null) {
-            if (newValue.isBlank()) {
-                when (autoCalcField) {
-                    "liters" -> { liters = ""; autoCalcField = null }
-                    "cost" -> { amount = ""; autoCalcField = null }
-                }
-            }
-            return
-        }
-        val l = parseFlexibleNumber(liters)?.takeIf { it > 0 }
-        val c = parseFlexibleNumber(amount)?.takeIf { it > 0 }
-        if (c != null && (liters.isBlank() || autoCalcField == "liters")) {
-            liters = formatRoundedNumber(c / p)
-            autoCalcField = "liters"
-        } else if (l != null) {
-            amount = formatRoundedNumber(l * p)
-            autoCalcField = "cost"
-        }
-    }
-
     var showDatePicker by remember { mutableStateOf(false) }
-    val dateFormatter = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
+    val dateFormatter = remember { SimpleDateFormat("d MMM yyyy", Locale.getDefault()) }
+    val haptics = LocalHapticFeedback.current
+    val colors = MaterialTheme.colorScheme
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.background
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden }
+        ),
+        dragHandle = null,
+        containerColor = colors.background
     ) {
-        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 18.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(if (entry == null) "New entry" else "Edit entry",
-                        style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text(plate, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val focus = LocalFocusManager.current
+        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 16.dp)) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = if (compact) 8.dp else 14.dp, bottom = if (compact) 6.dp else 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                    Text(
+                        when {
+                            entry == null -> "New entry"
+                            mode == 0 -> "Edit fuel"
+                            else -> "Edit entry"
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (plate.isNotBlank()) {
+                        Text(plate, style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold, color = colors.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
-                TextButton(onClick = { showDatePicker = true }) {
-                    Icon(Icons.Outlined.CalendarToday, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(dateFormatter.format(Date(selectedDate)))
+                Surface(
+                    onClick = {
+                        focus.clearFocus()
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showDatePicker = true
+                    },
+                    shape = CircleShape, color = colors.surface
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Outlined.CalendarToday, "Change date", Modifier.size(16.dp), tint = colors.primary)
+                        Text(dateFormatter.format(Date(selectedDate)), style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold)
+                    }
                 }
                 IconButton(onClick = onDismiss) {
-                    Icon(
-                        Icons.Outlined.Close,
-                        contentDescription = "Close",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Icon(Icons.Outlined.Close, "Close",
+                        Modifier.background(colors.surface, CircleShape).padding(8.dp).size(19.dp))
                 }
             }
-            Spacer(Modifier.height(14.dp))
             Column(
                 Modifier.weight(1f, fill = false)
                     .nestedScroll(BlockSheetDismissScroll)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp)
             ) {
                 if (entry == null) {
                     VehicleSegmentedControl(mode) {
+                        focus.clearFocus()
                         mode = it
                         attemptedSave = false
                     }
                 }
-                Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        EntryNumberField(
-                                label = if (mode == 2) "Odometer (km, optional)" else "Odometer (km)",
-                                value = mileage,
-                                onChange = {
-                                    mileage = it
-                                    odometerLinkedToTrip = false
-                                },
-                                invalid = attemptedSave && reading == null,
-                                error = "Enter a valid reading.",
-                                hint =
-                                        if (entry == null && currentOdometer > 0)
-                                                "Last recorded: %,.0f km".format(currentOdometer)
-                                        else null
-                        )
-                        odometerWarning?.let { warning ->
-                            Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = iOSOrange.copy(alpha = 0.12f)
-                            ) {
-                                Row(
-                                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                            Icons.Outlined.WarningAmber,
-                                            null,
-                                            tint = iOSOrange,
-                                            modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                            warning,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (mode == 0) {
-                                EntryNumberField(
-                                        "Liters",
-                                        liters,
-                                        ::onLitersChanged,
-                                        attemptedSave && volume == null,
-                                        "Enter positive liters.",
-                                        Modifier.weight(1f)
-                                )
-                            }
-                            EntryNumberField(
-                                    "Cost (Rs.)",
-                                    amount,
-                                    ::onCostChanged,
-                                    attemptedSave && cost == null,
-                                    "Enter a valid cost.",
-                                    Modifier.weight(1f)
-                            )
-                        }
-                        if (mode == 0) {
-                            EntryNumberField(
-                                    label = "Price per liter (Rs./L)",
-                                    value = pricePerLiter,
-                                    onChange = ::onPriceChanged,
-                                    invalid = false,
-                                    error = "",
-                                    hint =
-                                            if (entry == null && lastFuelPrice != null)
-                                                    "Type cost or liters to auto-calculate the other."
-                                            else "Optional — auto-calculates liters or cost."
-                            )
-                            Row(
-                                    Modifier.fillMaxWidth()
-                                            .clickable { isFullTank = !isFullTank }
-                                            .padding(top = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("Full tank", fontWeight = FontWeight.Medium)
-                                    Text(
-                                            "Turn off for partial top-ups to keep km/L accurate.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Switch(checked = isFullTank, onCheckedChange = { isFullTank = it })
-                            }
-                            PremiumInput(
-                                    label = "Note (driver / pump, optional)",
-                                    value = note,
-                                    onValueChange = { note = it }
-                            )
-                        } else {
-                            if (mode == 1) {
-                                Text(
-                                        "QUICK PRESETS",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                val oilPresets = listOf("Engine oil + filter", "Gear oil", "Full lube service")
-                                Row(
-                                        Modifier.fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    oilPresets.forEach { preset ->
-                                        CategoryFilterChip(
-                                                label = preset,
-                                                selected = desc.equals(preset, ignoreCase = true),
-                                                onClick = { desc = preset }
-                                        )
-                                    }
-                                }
-                            } else if (mode == 2) {
-                                Text(
-                                        "CATEGORY",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Row(
-                                        Modifier.fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    MaintenanceCategory.serviceOptions.forEach { (code, label) ->
-                                        CategoryFilterChip(
-                                                label = label,
-                                                selected = serviceCategory == code,
-                                                onClick = { serviceCategory = code }
-                                        )
-                                    }
-                                }
-                                Text(
-                                        "QUICK SHORTCUTS",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                val quickServices =
-                                        listOf(
-                                                "Air filter" to MaintenanceCategory.ENGINE,
-                                                "Puncture" to MaintenanceCategory.TIRES,
-                                                "Brake check" to MaintenanceCategory.BRAKES,
-                                                "Battery check" to MaintenanceCategory.BATTERY,
-                                                "Wheel alignment" to MaintenanceCategory.TIRES,
-                                                "Token tax" to MaintenanceCategory.PERMIT_TAX
-                                        )
-                                Row(
-                                        Modifier.fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    quickServices.forEach { (label, cat) ->
-                                        CategoryFilterChip(
-                                                label = label,
-                                                selected = desc.equals(label, ignoreCase = true),
-                                                onClick = {
-                                                    desc = label
-                                                    serviceCategory = cat
-                                                }
-                                        )
-                                    }
-                                }
-                            }
-                            PremiumInput(label = "What was done?", value = desc, onValueChange = { desc = it })
-                            PremiumInput(
-                                    label = "Note (driver / workshop, optional)",
-                                    value = note,
-                                    onValueChange = { note = it }
-                            )
-                        }
-                    }
-                }
+
                 if (mode == 0) {
-                    val effectivePrice = parseFlexibleNumber(pricePerLiter)?.takeIf { it > 0 } ?: lastFuelPrice
-                    val fallbackSaved = if (savedTrips.isNotEmpty()) savedTrips else {
-                        previous
-                            .mapNotNull { it.trip }
-                            .distinctBy {
-                                "${it.tripFrom.trim().lowercase(Locale.getDefault())}|${it.tripTo.trim().lowercase(Locale.getDefault())}|${it.tripVia.orEmpty().trim().lowercase(Locale.getDefault())}|${it.tripKm}|${it.isRoundTrip == true}"
-                            }
-                            .map { SavedTripOption(it, emptyList(), 1) }
-                    }
-                    TripFields(
-                        draft = trip,
-                        attempted = attemptedSave,
-                        savedTrips = fallbackSaved,
-                        vehicleType = vehicleType,
-                        avgKmPerLiter = avgKmPerLiter,
-                        fuelPricePerLiter = effectivePrice,
-                        baseOdometer = tripBaseOdometer,
-                        currentEnteredOdometer = reading,
-                        odometerLinkedToTrip = odometerLinkedToTrip,
-                        onDistanceChanged = { newKm ->
-                            if (odometerLinkedToTrip && tripBaseOdometer > 0 && newKm != null && newKm > 0) {
-                                mileage = formatRoundedNumber(tripBaseOdometer + newKm, scale = 0)
-                            }
-                        },
-                        onApplyOdometer = { suggested ->
-                            odometerLinkedToTrip = true
-                            mileage = formatRoundedNumber(suggested, scale = 0)
-                        }
+                    FuelReceiptCard(
+                        receipt = receipt, onChange = { receipt = it },
+                        invalidAmount = attemptedSave && cost == null,
+                        invalidLiters = attemptedSave && volume == null,
+                        totalFocus = totalFocus, litersFocus = litersFocus,
+                        odometerFocus = odometerFocus, compact = compact
                     )
                 }
-                Spacer(Modifier.height(2.dp))
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (mode != 0) IosSectionLabel(if (mode == 1) "OIL CHANGE" else "SERVICE DETAILS")
+                    Surface(shape = RoundedCornerShape(22.dp), color = colors.surface) {
+                        Column(Modifier.fillMaxWidth()) {
+                            // Odometer Row
+                            val odoSubtext = when {
+                                odometerLinkedToTrip -> "Estimated from trip"
+                                tripActive && odometer.estimated -> "Estimate · type actual km for efficiency"
+                                entry == null && currentOdometer > 0 ->
+                                    "Last %,.0f km".format(currentOdometer)
+                                else -> null
+                            }
+                            OdometerInput(
+                                focusRequester = odometerFocus,
+                                optional = mode == 2,
+                                value = mileage,
+                                onChange = odometer::enterReading,
+                                invalid = attemptedSave && reading == null,
+                                subtitle = odoSubtext
+                            )
+                            val activeTripKm = trip.parsedKm()
+                            if (mode == 0 && trip.enabled && tripBaseOdometer > 0 && activeTripKm != null) {
+                                val suggestedOdo = tripBaseOdometer + activeTripKm
+                                val accent = colors.primary
+                                Surface(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        odometer.changeLink(!odometerLinkedToTrip, mileage)
+                                    },
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 10.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = accent.copy(alpha = 0.1f)
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.Link, null, tint = accent, modifier = Modifier.size(18.dp))
+                                        Text(
+                                            if (odometerLinkedToTrip) "+${formatTripKm(activeTripKm)} km from trip"
+                                            else "Use %,.0f km".format(suggestedOdo),
+                                            modifier = Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium
+                                        )
+                                        Text(
+                                            if (odometerLinkedToTrip) "Unlink" else "Link trip",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold, color = accent
+                                        )
+                                    }
+                                }
+                            }
+                            odometerWarning?.let { warning ->
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = iOSOrange.copy(alpha = 0.12f)
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Outlined.WarningAmber, null, tint = iOSOrange, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(warning, style = MaterialTheme.typography.bodySmall, color = colors.onSurface)
+                                    }
+                                }
+                            }
+                            IosFormDivider()
+
+                            if (mode == 0) {
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clickable {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            isFullTank = !isFullTank
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IosIconBadge(Icons.Outlined.LocalGasStation, if (isFullTank) iOSGreen else colors.onSurfaceVariant)
+                                    Spacer(Modifier.width(12.dp))
+                                    Text("Full tank", Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                                    if (!isFullTank) Text("Partial fill", Modifier.padding(end = 8.dp),
+                                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                    IosSwitch(checked = isFullTank, onCheckedChange = { isFullTank = it })
+                                }
+                            } else {
+                                IosNumberRow(
+                                    icon = Icons.Outlined.Payments,
+                                    iconTint = iOSGreen,
+                                    label = "Cost",
+                                    placeholder = "0",
+                                    unit = "Rs.",
+                                    value = amount,
+                                    onChange = { maintenanceCost = it },
+                                    invalid = attemptedSave && cost == null,
+                                    error = "Enter a valid cost"
+                                )
+                                IosFormDivider()
+                                Column(
+                                    Modifier.fillMaxWidth().padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (mode == 1) {
+                                        Text(
+                                            "QUICK PRESETS",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.onSurfaceVariant
+                                        )
+                                        val oilPresets = listOf("Engine oil + filter", "Gear oil", "Full lube service")
+                                        Row(
+                                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            oilPresets.forEach { preset ->
+                                                CategoryFilterChip(
+                                                    label = preset,
+                                                    selected = desc.equals(preset, ignoreCase = true),
+                                                    onClick = { desc = preset }
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Text(
+                                            "CATEGORY",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.onSurfaceVariant
+                                        )
+                                        Row(
+                                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            MaintenanceCategory.serviceOptions.forEach { (code, label) ->
+                                                CategoryFilterChip(
+                                                    label = label,
+                                                    selected = serviceCategory == code,
+                                                    onClick = { serviceCategory = code }
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            "QUICK SHORTCUTS",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.onSurfaceVariant
+                                        )
+                                        val quickServices = listOf(
+                                            "Air filter" to MaintenanceCategory.ENGINE,
+                                            "Puncture" to MaintenanceCategory.TIRES,
+                                            "Brake check" to MaintenanceCategory.BRAKES,
+                                            "Battery check" to MaintenanceCategory.BATTERY,
+                                            "Wheel alignment" to MaintenanceCategory.TIRES,
+                                            "Token tax" to MaintenanceCategory.PERMIT_TAX
+                                        )
+                                        Row(
+                                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            quickServices.forEach { (label, cat) ->
+                                                CategoryFilterChip(
+                                                    label = label,
+                                                    selected = desc.equals(label, ignoreCase = true),
+                                                    onClick = {
+                                                        desc = label
+                                                        serviceCategory = cat
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    PremiumInput(label = "What was done?", value = desc, onValueChange = { desc = it })
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Surface(shape = RoundedCornerShape(22.dp), color = colors.surface) {
+                    Column {
+                        if (mode == 0) {
+                            val options = remember(savedTrips, previous) {
+                                savedTrips.ifEmpty {
+                                    previous.mapNotNull { it.trip }
+                                        .distinctBy { it.routeKey() to it.tripKm }
+                                        .map { SavedTripOption(it, emptyList(), 1) }
+                                }
+                            }
+                            TripPlannerSummaryCard(
+                                draft = trip,
+                                historyEntries = previous,
+                                editingId = (entry as? FuelEntry)?.id,
+                                attempted = attemptedSave,
+                                savedTrips = options,
+                                vehicleType = vehicleType,
+                                avgKmPerLiter = avgKmPerLiter,
+                                fuelPricePerLiter = effectivePrice
+                            )
+                            IosFormDivider()
+                        }
+                        IosTextRow(
+                            icon = Icons.Outlined.EditNote,
+                            iconTint = colors.onSurfaceVariant,
+                            placeholder = if (mode == 0) "Add a note" else "Driver, workshop or remark (optional)",
+                            value = note,
+                            onChange = { note = it }
+                        )
+                    }
+                }
+            }
+            val saveError = if (attemptedSave) {
+                when {
+                    mode == 0 && trip.enabled -> trip.saveBlockReason(avgKmPerLiter, effectivePrice)
+                    else -> null
+                } ?: when {
+                    mode == 0 && cost == null -> "Enter the total paid or fill in liters and price per liter."
+                    mode == 0 && volume == null -> "Enter the number of liters or a price per liter."
+                    reading == null -> "Enter a valid odometer reading."
+                    cost == null -> "Enter a valid amount."
+                    else -> null
+                }
+            } else null
+            if (saveError != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                ) {
+                    Text(
+                        saveError,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
             }
             Button(
                     onClick = {
                         attemptedSave = true
-                        val savedTrip = if (mode == 0 && trip.enabled) trip.value() ?: return@Button else null
+                        val savedTrip = if (mode == 0 && trip.enabled) {
+                            trip.forSave(avgKmPerLiter, effectivePrice, odometer) ?: return@Button
+                        } else null
+                        val missing = when {
+                            mode == 0 && cost == null -> totalFocus
+                            mode == 0 && volume == null -> litersFocus
+                            reading == null -> odometerFocus
+                            else -> null
+                        }
+                        if (missing != null) {
+                            missing.requestFocus()
+                            return@Button
+                        }
                         val m = reading ?: return@Button
                         val a = cost ?: return@Button
 
@@ -1338,8 +1335,8 @@ fun LogEntryModal(
                         }
                         onDismiss()
                     },
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).height(52.dp),
-                    shape = RoundedCornerShape(16.dp)
+                    modifier = Modifier.fillMaxWidth().padding(vertical = if (compact) 8.dp else 12.dp).heightIn(min = 52.dp),
+                    shape = RoundedCornerShape(18.dp)
             ) {
                 Text(
                         if (entry != null) "Save changes" else listOf("Save fuel entry", "Save oil change", "Save service")[mode],
@@ -1359,6 +1356,200 @@ fun LogEntryModal(
                     showDatePicker = false
                 }
         )
+    }
+}
+
+@Composable
+internal fun IosSectionLabel(text: String) {
+    Text(
+        text = text,
+        modifier = Modifier.padding(start = 14.dp),
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.6.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
+@Composable
+internal fun IosIconBadge(icon: ImageVector, tint: Color) {
+    Surface(
+        shape = RoundedCornerShape(9.dp),
+        color = tint.copy(alpha = 0.13f),
+        modifier = Modifier.size(32.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+internal fun IosFormDivider(startIndent: androidx.compose.ui.unit.Dp = 60.dp) {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = startIndent),
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+    )
+}
+
+@Composable
+internal fun IosNumberRow(
+    icon: ImageVector? = null,
+    iconTint: Color = MaterialTheme.colorScheme.primary,
+    label: String,
+    placeholder: String = "0",
+    unit: String = "",
+    value: String,
+    onChange: (String) -> Unit,
+    invalid: Boolean = false,
+    error: String = "",
+    subtitle: String? = null,
+    prefix: String? = null,
+    allowDecimals: Boolean = true,
+    maxDecimals: Int? = null,
+    maxLength: Int = 14,
+    useThousandsGrouping: Boolean = true,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    val colors = MaterialTheme.colorScheme
+    val visualTransform = if (useThousandsGrouping) remember { DecimalThousandsVisualTransformation() }
+        else VisualTransformation.None
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (icon != null) {
+                IosIconBadge(icon, iconTint)
+                Spacer(Modifier.width(12.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    label,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (invalid) colors.error else colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val caption = if (invalid && error.isNotBlank()) error else subtitle
+                if (!caption.isNullOrBlank()) {
+                    Text(
+                        caption,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (invalid) colors.error else colors.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!prefix.isNullOrBlank()) {
+                    Text(
+                        prefix,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(3.dp))
+                }
+                Box(
+                    modifier = Modifier.widthIn(min = 56.dp, max = 140.dp),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
+                    if (value.isEmpty()) {
+                        Text(
+                            placeholder,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.onSurfaceVariant.copy(alpha = 0.5f),
+                            textAlign = TextAlign.End
+                        )
+                    }
+                    BasicTextField(
+                        value = value,
+                        onValueChange = { raw ->
+                            val clean = sanitizeDecimalInput(raw).take(maxLength).let { s ->
+                                if (!allowDecimals) s.substringBefore('.')
+                                else if (maxDecimals != null && '.' in s)
+                                    s.substringBefore('.') + "." + s.substringAfter('.').take(maxDecimals)
+                                else s
+                            }
+                            if (clean != value) onChange(clean)
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+                        textStyle = TextStyle(
+                            color = if (invalid) colors.error else colors.onSurface,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.End,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        cursorBrush = SolidColor(colors.primary),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        visualTransformation = visualTransform
+                    )
+                }
+                if (unit.isNotBlank()) {
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        unit,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+                if (trailing != null) {
+                    Spacer(Modifier.width(4.dp))
+                    trailing()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun IosTextRow(
+    icon: ImageVector? = null,
+    iconTint: Color = MaterialTheme.colorScheme.primary,
+    placeholder: String,
+    value: String,
+    onChange: (String) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (icon != null) {
+            IosIconBadge(icon, iconTint)
+            Spacer(Modifier.width(12.dp))
+        }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (value.isEmpty()) {
+                Text(
+                    placeholder,
+                    fontSize = 16.sp,
+                    color = colors.onSurfaceVariant
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onChange,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 32.dp).semantics { contentDescription = placeholder },
+                textStyle = TextStyle(color = colors.onSurface, fontSize = 16.sp),
+                cursorBrush = SolidColor(colors.primary),
+                singleLine = true
+            )
+        }
+        if (value.isNotEmpty()) {
+            IconButton(onClick = { onChange("") }, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Outlined.Close, "Clear", Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+            }
+        }
     }
 }
 

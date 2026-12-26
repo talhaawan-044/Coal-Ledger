@@ -67,7 +67,7 @@ internal fun CurrentOilCycleLogItem(
         else -> iOSGreen
     }
     val fgColor = if (isOverdue || isDueNow) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color(0xFF08240D)
-    val subColor = fgColor.copy(alpha = 0.82f)
+    //val subColor = fgColor.copy(alpha = 0.82f)
 
     Row(
         modifier = Modifier
@@ -81,14 +81,14 @@ internal fun CurrentOilCycleLogItem(
             Modifier.size(42.dp).background(fgColor.copy(alpha = 0.14f), RoundedCornerShape(13.dp)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Outlined.OilBarrel, contentDescription = null, tint = fgColor)
+            Icon(Icons.Outlined.OilBarrel, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFFFFFFFF))
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 "Current oil cycle",
                 fontWeight = FontWeight.Bold,
-                color = fgColor
+                color = androidx.compose.ui.graphics.Color(0xFFFFFFFF)
             )
             val subtitle = when {
                 hasSchedule && kmsRemaining < 0 -> "Overdue by %,.0f km · due %,.0f km".format(-kmsRemaining, nextOilMileage)
@@ -99,19 +99,19 @@ internal fun CurrentOilCycleLogItem(
             Text(
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = subColor
+                color = androidx.compose.ui.graphics.Color(0xFFFFFFFF)
             )
         }
         Column(horizontalAlignment = Alignment.End) {
             Text(
                 if (cycleCost > 0) "Rs. %,.0f".format(cycleCost) else "—",
                 fontWeight = FontWeight.Bold,
-                color = fgColor
+                color = androidx.compose.ui.graphics.Color(0xFFFFFFFF)
             )
             Text(
                 "%,.0f km".format(currentMileage),
                 style = MaterialTheme.typography.bodySmall,
-                color = subColor
+                color = androidx.compose.ui.graphics.Color(0xFFFFFFFF)
             )
         }
         Icon(Icons.Outlined.ChevronRight, "Open current oil cycle", tint = fgColor)
@@ -304,6 +304,38 @@ internal fun EntryPreview(
                         }
                         HorizontalDivider()
                         PreviewRow("Trip distance", "%,.1f km".format(trip.tripKm))
+                        val source = when (trip.tripSource) {
+                            "ROAD" -> "Road estimate"
+                            "APPROXIMATE" -> "Rough estimate"
+                            "MANUAL" -> "Manually entered"
+                            "COPIED" -> "Past trip"
+                            else -> null
+                        }
+                        if (source != null) PreviewRow("Distance source", source)
+                        if (trip.tripSource == "ROAD" || trip.tripMotorway != null) {
+                            PreviewRow("Motorway", when (trip.tripMotorway) {
+                                true -> "Detected"
+                                false -> "None detected"
+                                null -> "Unknown"
+                            })
+                        }
+                        if (trip.tripOdometerEstimated == true) PreviewRow("Odometer", "Calculated from trip")
+                        trip.tripCosts?.let { costs ->
+                            HorizontalDivider()
+                            PreviewRow(if (costs.estimatedFuel) "Estimated fuel" else "Trip fuel", rupees(costs.fuel))
+                            PreviewRow("Tolls", costs.tolls?.let(::rupees) ?: "Not entered")
+                            PreviewRow("Driver allowance", rupees(costs.driver))
+                            PreviewRow("Loading / unloading", rupees(costs.handling))
+                            PreviewRow("Other fees", rupees(costs.other))
+                            PreviewRow("Total transport", rupees(costs.total))
+                            PreviewRow("Transport per km", rupees(costs.total / trip.tripKm))
+                            costs.tonnes?.let { PreviewRow("Delivered", "${formatEditableNumber(it)} t") }
+                            costs.costPerTonne?.let { PreviewRow("Per tonne", rupees(it)) }
+                            costs.revenue?.let { PreviewRow("Freight revenue", rupees(it)) }
+                            costs.profit?.let { PreviewRow("Profit / loss", rupees(it)) }
+                            costs.margin?.let { PreviewRow("Margin", "%.1f%%".format(it)) }
+                            HorizontalDivider()
+                        }
                         if (tripKmPerLiter != null) {
                             PreviewRow("Trip mileage", "%.1f km/L".format(tripKmPerLiter))
                         }

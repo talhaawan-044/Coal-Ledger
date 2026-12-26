@@ -71,10 +71,11 @@ internal data class ComputedOilCycle(
 )
 
 internal fun isMotorwayTrip(trip: FuelTrip): Boolean {
-    val via = trip.tripVia?.trim().orEmpty()
-    if (via.isEmpty()) return false
-    val lower = via.lowercase(Locale.getDefault())
-    return lower.contains("motorway") || isMotorwayCode(via)
+    trip.tripMotorway?.let { return it }
+    if (trip.tripSource != null) return false
+    val via = trip.tripVia.orEmpty().substringAfterLast('·').trim()
+    return !via.startsWith("Rough ", ignoreCase = true) &&
+        (isMotorwayCode(via) || via.equals("Motorway", ignoreCase = true))
 }
 
 private fun buildComputedOilCycle(
@@ -539,8 +540,8 @@ internal fun OilCycleSummaryCard(
                                     Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    SplitLegend("Motorway", "%,.0f km".format(cycle.motorwayKm), iOSOrange)
-                                    SplitLegend("GT / Other", "%,.0f km".format(cycle.nonMotorwayKm), iOSGreen)
+                                    SplitLegend("Motorway trips", "%,.0f km".format(cycle.motorwayKm), iOSOrange)
+                                    SplitLegend("Other / unknown", "%,.0f km".format(cycle.nonMotorwayKm), iOSGreen)
                                 }
                             }
                             cycle.longestTrip?.let { longest ->

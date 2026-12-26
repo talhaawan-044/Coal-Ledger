@@ -111,6 +111,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.play.services)
     implementation(libs.gson)
     implementation(libs.coil.compose)
+    implementation(libs.okhttp)
 
     // Firebase
     implementation(platform(libs.firebase.bom))

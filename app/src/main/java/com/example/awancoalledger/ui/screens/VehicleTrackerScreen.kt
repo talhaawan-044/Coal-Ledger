@@ -103,6 +103,7 @@ fun VehicleTrackerScreen(
     val listState = rememberLazyListState()
     val vehicle = vehicles.find { it.id == selectedVehicleId }
     var editingVehicle by remember { mutableStateOf<Vehicle?>(null) }
+    var insightsOpen by remember { mutableStateOf(false) }
     var efficiencyOpen by remember(selectedVehicleId) { mutableStateOf(true) }
     val logAction = listOf("Log fuel", "Log oil change", "Log service")[selectedTab]
 
@@ -251,6 +252,11 @@ fun VehicleTrackerScreen(
                         )
                     }
                 } else if (fleetOverviewMode && vehicles.size >= 2) {
+                    if (fleetPeriodFuel.any { it.trip?.tripCosts != null }) {
+                        item(key = "fleet_transport") {
+                            Box(Modifier.padding(horizontal = 16.dp)) { TransportReport(fleetPeriodFuel) }
+                        }
+                    }
                     item(key = "fleet_overview") {
                         FleetOverviewContent(
                                 summaries = fleetSummaries,
@@ -271,7 +277,6 @@ fun VehicleTrackerScreen(
                             GarageVehicleCard(
                                     vehicle = vehicle,
                                     vehicles = vehicles,
-                                    action = logAction,
                                     nextOilMileage = nextOilChange,
                                     kmsRemaining = kmsRemaining,
                                     oilInterval = oilInterval,
@@ -285,18 +290,133 @@ fun VehicleTrackerScreen(
                                         viewModel.setFleetOverviewMode(true)
                                     },
                                     onEdit = { editingVehicle = vehicle },
-                                    onLog = { openEntry(selectedTab) },
                                     onOpenCurrentCycle = {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onOpenOilCycleDetail(CURRENT_OIL_CYCLE_ID)
                                     }
                             )
+
+                            // ── Primary Log Action Button (anchored above Insights) ──────────
+                            Button(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        openEntry(selectedTab)
+                                    },
+                                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                                    shape = RoundedCornerShape(30),
+                                    colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
+                                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp)
+                            ) {
+                                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                        logAction,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            // ── Collapsible Insights Section (default collapsed) ─────────────
+                            val totalCost = fuelCost + maintenanceCost
+                            val tripCount = remember(fuelEntries) {
+                                fuelEntries.count { !it.isDeleted && it.trip?.tripCosts != null }
+                            }
+                            val periodShort = when (selectedTimeFilter) {
+                                TimeFilter.ONE_MONTH -> "1M"
+                                TimeFilter.THREE_MONTHS -> "3M"
+                                TimeFilter.SIX_MONTHS -> "6M"
+                                TimeFilter.ONE_YEAR -> "1Y"
+                                TimeFilter.ALL_TIME -> "All"
+                            }
+                            val insightsSummary = remember(periodShort, avgKmPerLiter, tripCount) {
+                                buildList {
+                                    add(periodShort)
+                                    if (avgKmPerLiter > 0) add("%.1f km/L".format(avgKmPerLiter))
+                                    if (tripCount > 0) add(if (tripCount == 1) "1 trip" else "$tripCount trips")
+                                }.joinToString(" · ")
+                            }
+                            Surface(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        insightsOpen = !insightsOpen
+                                    },
+                                    shape = RoundedCornerShape(22.dp),
+                                    color = MaterialTheme.colorScheme.surface
+                            ) {
+                                Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                            Modifier.size(34.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                                            contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                                Icons.Outlined.BarChart,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                                "Insights",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                                insightsSummary,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (!insightsOpen) {
+                                        Text(
+                                                "Rs. %,.0f".format(totalCost),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                    }
+                                    Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.background,
+                                            modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                    if (insightsOpen) Icons.Outlined.ExpandLess
+                                                    else Icons.Outlined.ExpandMore,
+                                                    contentDescription = if (insightsOpen) "Collapse insights" else "Expand insights",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(
+                                    visible = insightsOpen,
+                                    enter = expandVertically(),
+                                    exit = shrinkVertically()
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             // ── Spend Summary Card ─────────────────────────────────────────────
                             Surface(
                                     shape = RoundedCornerShape(24.dp),
                                     color = MaterialTheme.colorScheme.surface
                             ) {
-                                val totalCost = fuelCost + maintenanceCost
                                 val periodDelta = previousPeriodSpend?.takeIf { it > 0 && totalCost > 0 }?.let { prev ->
                                     ((totalCost - prev) / prev) * 100.0
                                 }
@@ -388,7 +508,7 @@ fun VehicleTrackerScreen(
                                                 Box(
                                                         Modifier.weight(fuelShare)
                                                                 .fillMaxHeight()
-                                                                .clip(RoundedCornerShape(50))
+                                                                .clip(RoundedCornerShape(0))
                                                                 .background(iOSBlue)
                                                 )
                                             }
@@ -396,7 +516,7 @@ fun VehicleTrackerScreen(
                                                 Box(
                                                         Modifier.weight(1f - fuelShare)
                                                                 .fillMaxHeight()
-                                                                .clip(RoundedCornerShape(50))
+                                                                .clip(RoundedCornerShape(0))
                                                                 .background(iOSOrange)
                                                 )
                                             }
@@ -476,6 +596,8 @@ fun VehicleTrackerScreen(
                                     }
                                 }
                             }
+
+                            TransportReport(fuelEntries)
 
                             // ── Fuel Efficiency & Chart Card ──────────────────────────────────
                             Surface(
@@ -592,6 +714,8 @@ fun VehicleTrackerScreen(
                                             }
                                         }
                                     }
+                                }
+                            }
                                 }
                             }
                             VehicleSegmentedControl(selectedTab) {
@@ -1035,7 +1159,6 @@ fun VehicleTrackerScreen(
 private fun GarageVehicleCard(
         vehicle: Vehicle,
         vehicles: List<Vehicle>,
-        action: String,
         nextOilMileage: Double,
         kmsRemaining: Double,
         oilInterval: Double,
@@ -1043,7 +1166,6 @@ private fun GarageVehicleCard(
         onSelect: (Int) -> Unit,
         onFleetOverview: () -> Unit,
         onEdit: () -> Unit,
-        onLog: () -> Unit,
         onOpenCurrentCycle: () -> Unit
 ) {
     var picking by remember { mutableStateOf(false) }
@@ -1245,54 +1367,34 @@ private fun GarageVehicleCard(
             }
         }
         Spacer(Modifier.height(20.dp))
-        // Hero Odometer centerpiece + curvy pill action button
-        Row(
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Column(Modifier.weight(1f)) {
+        // Hero Odometer centerpiece
+        Column(Modifier.fillMaxWidth()) {
+            Text(
+                    "ODOMETER",
+                    color = muted,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp
+            )
+            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.Bottom) {
                 Text(
-                        "ODOMETER",
-                        color = muted,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
+                        String.format("%,.0f", vehicle.currentMileage),
+                        color = Color.White,
+                        fontSize = 36.sp,
+                        lineHeight = 38.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = (-0.8).sp,
+                        maxLines = 1
                 )
-                Spacer(Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(
-                            String.format("%,.0f", vehicle.currentMileage),
-                            color = Color.White,
-                            fontSize = 34.sp,
-                            lineHeight = 36.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = (-0.8).sp,
-                            maxLines = 1
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                            "km",
-                            color = muted,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(bottom = 4.dp)
-                    )
-                }
-            }
-            Button(
-                    onClick = onLog,
-                    shape = RoundedCornerShape(50),
-                    colors =
-                            ButtonDefaults.buttonColors(
-                                    containerColor = Color.White,
-                                    contentColor = Color(0xFF131E2C)
-                            ),
-                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
-            ) {
-                Icon(Icons.Outlined.Add, null, Modifier.size(17.dp))
-                Spacer(Modifier.width(5.dp))
-                Text(action, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                        "km",
+                        color = muted,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                )
             }
         }
         Spacer(Modifier.height(18.dp))

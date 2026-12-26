@@ -53,6 +53,27 @@ data class EfficiencyPoint(
     val kmPerLiter: Float
 )
 
+// Keep every litre purchased between two measured full tanks. Using an estimated
+// odometer as an endpoint would feed the planner's own prediction into its next estimate.
+private fun FuelEntry.isMeasuredFill() = countsAsFullTank() && trip?.tripOdometerEstimated != true
+
+internal data class FuelSegment(val end: FuelEntry, val distance: Double, val liters: Double)
+
+internal fun measuredFuelSegments(sorted: List<FuelEntry>): List<FuelSegment> = buildList {
+    var anchor: Double? = null
+    var liters = 0.0
+    for (entry in sorted) {
+        liters += entry.liters
+        if (!entry.isMeasuredFill()) continue
+        val start = anchor
+        if (start != null && entry.mileage > start && liters > 0) {
+            add(FuelSegment(entry, entry.mileage - start, liters))
+        }
+        anchor = entry.mileage
+        liters = 0.0
+    }
+}
+
 data class VehicleDocumentAlert(
     val label: String,
     val expiryMillis: Long,
@@ -320,69 +341,10 @@ class VehicleViewModel(
         entries.filter { it.vehicleId in activeIds && it.date in start..end }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private fun computeFullTankPoints(sorted: List<FuelEntry>): List<EfficiencyPoint> {
-        val points = mutableListOf<EfficiencyPoint>()
-        var anchorMileage: Double? = null
-        var pendingLiters = 0.0
-        for (entry in sorted) {
-            if (anchorMileage == null) {
-                if (entry.countsAsFullTank()) {
-                    anchorMileage = entry.mileage
-                    pendingLiters = 0.0
-                }
-            } else {
-                pendingLiters += entry.liters
-                if (entry.countsAsFullTank()) {
-                    val distance = entry.mileage - anchorMileage
-                    if (distance > 0 && pendingLiters > 0) {
-                        points.add(
-                            EfficiencyPoint(
-                                date = entry.date,
-                                mileage = entry.mileage,
-                                liters = pendingLiters,
-                                kmPerLiter = (distance / pendingLiters).toFloat()
-                            )
-                        )
-                    }
-                    anchorMileage = entry.mileage
-                    pendingLiters = 0.0
-                }
-            }
-        }
-        return points
-    }
-
-    private fun computeFullTankSegments(sorted: List<FuelEntry>): List<Pair<Double, Double>> {
-        val segments = mutableListOf<Pair<Double, Double>>()
-        var anchorMileage: Double? = null
-        var pendingLiters = 0.0
-        for (entry in sorted) {
-            if (anchorMileage == null) {
-                if (entry.countsAsFullTank()) {
-                    anchorMileage = entry.mileage
-                    pendingLiters = 0.0
-                }
-            } else {
-                pendingLiters += entry.liters
-                if (entry.countsAsFullTank()) {
-                    val distance = entry.mileage - anchorMileage
-                    if (distance > 0 && pendingLiters > 0) {
-                        segments.add(distance to pendingLiters)
-                    }
-                    anchorMileage = entry.mileage
-                    pendingLiters = 0.0
-                }
-            }
-        }
-        return segments
-    }
-
     private fun computeAvgKmPerLiter(sorted: List<FuelEntry>): Double {
-        val segments = computeFullTankSegments(sorted)
-        if (segments.isEmpty()) return 0.0
-        val totalDistance = segments.sumOf { it.first }
-        val totalLiters = segments.sumOf { it.second }
-        return if (totalDistance > 0 && totalLiters > 0) totalDistance / totalLiters else 0.0
+        val segments = measuredFuelSegments(sorted)
+        val totalLiters = segments.sumOf { it.liters }
+        return if (totalLiters > 0) segments.sumOf { it.distance } / totalLiters else 0.0
     }
 
     private fun fuelSeriesWithAnchor(
@@ -398,12 +360,12 @@ class VehicleViewModel(
         val firstMileage = sortedFiltered.first().mileage
         val prePeriod = all.filter { it.mileage > 0 && it.date < start && it.mileage < firstMileage }
         val anchor = prePeriod
-            .filter { it.countsAsFullTank() }
+            .filter { it.isMeasuredFill() }
             .maxWithOrNull(compareBy({ it.mileage }, { it.date }, { it.id }))
             ?: prePeriod.maxWithOrNull(compareBy({ it.mileage }, { it.date }, { it.id }))
             ?: return sortedFiltered
         val prePeriodPartials = prePeriod
-            .filter { !it.countsAsFullTank() && it.id != anchor.id && it.mileage >= anchor.mileage }
+            .filter { !it.isMeasuredFill() && it.id != anchor.id && it.mileage >= anchor.mileage }
             .sortedWith(compareBy({ it.mileage }, { it.date }, { it.id }))
         return (listOf(anchor) + prePeriodPartials + sortedFiltered)
             .sortedWith(compareBy({ it.mileage }, { it.date }, { it.id }))
@@ -412,7 +374,9 @@ class VehicleViewModel(
     val fuelEfficiencyPoints: StateFlow<List<EfficiencyPoint>> = combine(allFuelEntries, periodFuelEntries, periodStart) { all, filtered, start ->
         val sorted = fuelSeriesWithAnchor(all, filtered, start)
         if (sorted.size < 2) return@combine emptyList<EfficiencyPoint>()
-        computeFullTankPoints(sorted)
+        measuredFuelSegments(sorted).map {
+            EfficiencyPoint(it.end.date, it.end.mileage, it.liters, (it.distance / it.liters).toFloat())
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val fuelEfficiencyTrend: StateFlow<List<Float>> = fuelEfficiencyPoints.map { points ->
@@ -730,7 +694,7 @@ class VehicleViewModel(
     
     val recentAvgKmPerLiter = allFuelEntries.map { entries ->
         val withOdometer = entries.filter { it.mileage > 0 }
-        val recentFull = withOdometer.filter { it.countsAsFullTank() }.sortedWith(compareByDescending<FuelEntry> { it.mileage }.thenByDescending { it.date }.thenByDescending { it.id })
+        val recentFull = withOdometer.filter { it.isMeasuredFill() }.sortedWith(compareByDescending<FuelEntry> { it.mileage }.thenByDescending { it.date }.thenByDescending { it.id })
         if (recentFull.size < 2) return@map 0.0
         val cutoffMileage = recentFull.take(4).last().mileage
         val window = withOdometer.filter { it.mileage >= cutoffMileage }.sortedWith(compareBy({ it.mileage }, { it.date }, { it.id }))

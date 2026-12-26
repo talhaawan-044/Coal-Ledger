@@ -715,8 +715,8 @@ private fun CityRouteNetworkCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                SplitLegend("Motorway", "${cycle.motorwayKm.roundToInt()} km", iOSOrange)
-                SplitLegend("GT / Other", "${cycle.nonMotorwayKm.roundToInt()} km", iOSGreen)
+                SplitLegend("Motorway trips", "${cycle.motorwayKm.roundToInt()} km", iOSOrange)
+                SplitLegend("Other / unknown", "${cycle.nonMotorwayKm.roundToInt()} km", iOSGreen)
                 if (hasRoundTrip) {
                     Text(
                         "⇄ Two-way",

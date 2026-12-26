@@ -1,13 +1,11 @@
 package com.example.awancoalledger.ui.components
 
 import android.os.Build
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -66,6 +64,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -236,7 +235,8 @@ fun LiquidSegmentedControl(
                 )
                 .padding(SELECTOR_INSET),
         ) {
-            Row(Modifier.fillMaxWidth().fillMaxHeight()) {
+            // Only the selectable overlay should announce each label.
+            Row(Modifier.fillMaxWidth().fillMaxHeight().clearAndSetSemantics {}) {
                 options.forEachIndexed { index, label ->
                     val near = (1f - abs(position.value - index)).coerceIn(0f, 1f)
                     val trackColor = lerp(dimColor, labelColor, near)
@@ -414,16 +414,10 @@ fun LiquidSegmentedControl(
                         },
                     )
                 }
-                .padding(SELECTOR_INSET)
-                .graphicsLayer { alpha = 0f },
+                .padding(SELECTOR_INSET),
         ) {
             options.forEachIndexed { index, label ->
                 val selected = index == (if (dragIndex >= 0) dragIndex else safeSelected)
-                val color by animateColorAsState(
-                    targetValue = if (selected) labelColor else labelColor.copy(alpha = 0f),
-                    animationSpec = if (reduceAnimation) snap() else tween(180),
-                    label = "segLabelColor",
-                )
                 Box(
                     Modifier
                         .weight(1f)
@@ -444,7 +438,7 @@ fun LiquidSegmentedControl(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(label, color = color, fontSize = 13.sp, maxLines = 1)
+                    Text(label, color = Color.Transparent, fontSize = 13.sp, maxLines = 1)
                 }
             }
         }
