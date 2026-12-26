@@ -224,7 +224,11 @@ class DataExchangeUtilsTest {
     }
 
     @Test
-    fun roundTripsNewV24FieldsCleanly() {
+    fun roundTripsNewV28FieldsCleanly() {
+        val trip = FuelTrip("Islamabad", "Lahore", 375.0, "M-2 Motorway", isRoundTrip = true,
+            tripSource = "ROAD", tripRoadLabel = "M-2 Motorway", tripMotorway = true,
+            tripAvoidMotorways = false, tripOdometerEstimated = true, tripOdometerLinked = false,
+            tripCosts = com.example.awancoalledger.data.TripCosts(1500.0, false, tolls = 200.0, revenue = 1800.0))
         val backup = BackupData(
             vehicles = listOf(
                 Vehicle(
@@ -250,7 +254,7 @@ class DataExchangeUtilsTest {
                     liters = 42.5,
                     amount = 11500.0,
                     syncId = "fuel-rt",
-                    trip = FuelTrip("Islamabad", "Lahore", 375.0, "M-2 Motorway", isRoundTrip = true),
+                    trip = trip,
                     isFullTank = false,
                     note = "Highway top-up"
                 )
@@ -281,7 +285,7 @@ class DataExchangeUtilsTest {
         assertEquals(1815000000000L, v.insuranceExpiry)
 
         val f = restored.fuelEntries!!.first()
-        assertEquals(FuelTrip("Islamabad", "Lahore", 375.0, "M-2 Motorway", isRoundTrip = true), f.trip)
+        assertEquals(trip, f.trip)
         assertEquals(true, f.trip?.isRoundTrip)
         assertEquals(false, f.isFullTank)
         assertFalse(f.countsAsFullTank())

@@ -8,6 +8,7 @@ import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import androidx.core.content.FileProvider
 import com.example.awancoalledger.data.FuelEntry
+import com.example.awancoalledger.data.TripCosts
 import com.example.awancoalledger.data.MaintenanceEntry
 import com.example.awancoalledger.data.Vehicle
 import com.example.awancoalledger.data.countsAsFullTank
@@ -33,7 +34,8 @@ data class VehicleReportRow(
     val note: String? = null,
     val tripVia: String? = null,
     val vehicleId: Int = 0,
-    val isRoundTrip: Boolean = false
+    val isRoundTrip: Boolean = false,
+    val costs: TripCosts? = null
 )
 
 object VehicleExportUtils {
@@ -92,7 +94,8 @@ object VehicleExportUtils {
                 note = f.note?.trim()?.takeIf { it.isNotEmpty() },
                 tripVia = f.trip?.tripVia?.trim()?.takeIf { it.isNotEmpty() },
                 vehicleId = f.vehicleId,
-                isRoundTrip = f.trip?.isRoundTrip == true
+                isRoundTrip = f.trip?.isRoundTrip == true,
+                costs = f.trip?.tripCosts
             )
         }
         val maintRows = maintenanceEntries.map { m ->
@@ -133,7 +136,7 @@ object VehicleExportUtils {
 
         val sb = StringBuilder()
         sb.appendLine("Report,${csvEscape(reportLabel)},Period,${csvEscape(periodLabel)}")
-        sb.appendLine("Date,Vehicle,Plate,Type,Odometer (km),Liters,Full Tank,Amount (Rs.),Trip From,Trip To,Trip Via,Trip Type,Trip Distance (km),Details,Note")
+        sb.appendLine("Date,Vehicle,Plate,Type,Odometer (km),Liters,Full Tank,Amount (Rs.),Trip From,Trip To,Trip Via,Trip Type,Trip Distance (km),Details,Note,Trip fuel,Estimated fuel,Tolls,Driver,Loading and unloading,Other fees,Transport total,Tonnes,Cost per tonne,Freight revenue,Profit,Margin (%)")
         rows.forEach { row ->
             val dateStr = dateFormat.format(Date(row.date))
             val litersStr = row.liters?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
@@ -141,6 +144,8 @@ object VehicleExportUtils {
             val hasTrip = !row.tripFrom.isNullOrBlank() && !row.tripTo.isNullOrBlank()
             val tripTypeStr = if (hasTrip) { if (row.isRoundTrip) "Round trip" else "One-way" } else ""
             val tripKmStr = row.tripKm?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
+            val c = row.costs
+            fun number(value: Double?) = value?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
             val line = listOf(
                 dateStr,
                 csvEscape(row.vehicleName),
@@ -156,7 +161,12 @@ object VehicleExportUtils {
                 tripTypeStr,
                 tripKmStr,
                 csvEscape(row.details),
-                csvEscape(row.note.orEmpty())
+                csvEscape(row.note.orEmpty()),
+                number(c?.fuel),
+                c?.let { if (it.estimatedFuel) "Yes" else "No" }.orEmpty(),
+                number(c?.tolls), number(c?.driver), number(c?.handling), number(c?.other),
+                number(c?.total), number(c?.tonnes), number(c?.costPerTonne),
+                number(c?.revenue), number(c?.profit), number(c?.margin)
             ).joinToString(",")
             sb.appendLine(line)
         }
@@ -164,7 +174,7 @@ object VehicleExportUtils {
         val totalAmount = rows.sumOf { it.amount }
         val totalLiters = rows.sumOf { it.liters ?: 0.0 }
         sb.appendLine()
-        sb.appendLine(",,,,Total,${String.format(Locale.US, "%.2f", totalLiters)},,${String.format(Locale.US, "%.2f", totalAmount)},,,,,,,")
+        sb.appendLine(",,,,Total,${String.format(Locale.US, "%.2f", totalLiters)},,${String.format(Locale.US, "%.2f", totalAmount)},,,,,,," + ",".repeat(12))
 
         file.writeText(sb.toString())
         shareReportFile(context, file, "text/csv", "$reportLabel ($periodLabel)")
@@ -315,7 +325,13 @@ object VehicleExportUtils {
                 paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
                 paint.textSize = 8f
                 val subLine = trimToWidth(subParts.joinToString(" · "), paint, detailsColWidth)
-                val rowHeight = if (subLine.isNotEmpty()) 36f else 24f
+                val transportLine = row.costs?.let { c ->
+                    val label = if (c.estimatedFuel) "Transport (est.)" else "Transport"
+                    "$label Rs. %,.0f".format(c.total) +
+                        (c.revenue?.let { " · Freight %,.0f".format(it) } ?: "") +
+                        (c.profit?.let { " · Profit %,.0f".format(it) } ?: "")
+                }
+                val rowHeight = if (transportLine != null) 49f else if (subLine.isNotEmpty()) 36f else 24f
 
                 if (y + rowHeight > pageHeight - 44f) {
                     paint.textAlign = Paint.Align.CENTER
@@ -350,6 +366,11 @@ object VehicleExportUtils {
                 }
 
                 paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+                if (transportLine != null) {
+                    paint.textSize = 8f
+                    paint.color = colorNavy
+                    canvas.drawText(trimToWidth(transportLine, paint, detailsColWidth), margin + 84f, y + 38f, paint)
+                }
                 paint.textSize = 9f
                 paint.color = colorSlate600
                 canvas.drawText("%,.0f km".format(row.odometerKm), margin + 350f, y + 12f, paint)

@@ -4,6 +4,12 @@ import androidx.room.TypeConverter
 
 class Converters {
     @TypeConverter
+    fun encodeTripCosts(value: TripCosts?): String? = value?.encode()
+
+    @TypeConverter
+    fun decodeTripCosts(value: String?): TripCosts? = TripCosts.decode(value)
+
+    @TypeConverter
     fun fromPartyType(value: PartyType): String = value.name
 
     @TypeConverter

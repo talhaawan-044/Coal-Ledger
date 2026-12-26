@@ -264,7 +264,7 @@ object DataExchangeUtils {
                 val to = (t.tripTo as String?)?.trim().orEmpty()
                 val via = (t.tripVia as String?)?.trim()?.takeIf { it.isNotEmpty() }
                 if (from.isNotEmpty() && to.isNotEmpty() && t.tripKm.isFinite() && t.tripKm > 0.0) {
-                    FuelTrip(from, to, t.tripKm, via, t.isRoundTrip)
+                    t.copy(tripFrom = from, tripTo = to, tripVia = via, tripCosts = t.tripCosts?.takeIf { it.valid() })
                 } else null
             }
             val safeNote = (f.note as String?)?.trim()?.takeIf { it.isNotEmpty() }
