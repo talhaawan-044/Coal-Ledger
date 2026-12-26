@@ -209,19 +209,23 @@ Your financial data is sensitive. The application provides multiple layers of pr
 Following modern Android development best practices, the application utilizes a reactive **MVVM (Model-View-ViewModel)** architecture. 
 
 - **UI:** Jetpack Compose + Material 3
-- **Local Persistence:** Room (SQLite) with KSP
+- **Local Persistence:** Room (SQLite) with KSP, account-scoped `AtomicFile` JSON (`TripLibrary`), and bundled offline SQLite places DB
 - **Cloud Backend:** Firebase (Firestore, Auth, Storage)
+- **Networking & Maps:** OkHttp (Valhalla routing, Google Maps link resolution, cached OSM tiles)
 - **Concurrency:** Kotlin Coroutines & Flow
 - **Background Tasks:** WorkManager
 - **Image Handling:** Coil
 
-The single source of truth is the Room database. All write operations follow a strict `write-local-then-sync` pattern, ensuring the UI remains incredibly responsive and fully functional without an internet connection.
+The primary single source of truth is the Room database (with `TripLibrary` storing saved places and offline routes locally per account). All write operations follow a strict `write-local-then-sync` pattern via `SyncWorker`, keeping the UI responsive and fully usable offline.
 
 ---
 
 ## Project Structure
 
 ```text
+app/src/main/assets/
+'-- pakistan_places.db.gz     # Bundled offline Pakistan places SQLite DB (12 MB)
+
 app/src/main/java/com/example/awancoalledger/
 |-- data/
 |   |-- DataModels.kt         # Room entities (Party, LedgerEntry, Payment, Expense, Stock, Vehicle, FuelEntry, etc.)
@@ -236,24 +240,31 @@ app/src/main/java/com/example/awancoalledger/
 |   '-- Converters.kt         # Room type converters
 |
 |-- viewmodel/
-|   |-- LedgerViewModel.kt    # Central ViewModel (1259 lines, all business logic)
-|   '-- LedgerViewModelFactory.kt
+|   |-- features/             # Modular feature ViewModels (Auth, Dashboard, Ledger, Parties, Expenses, Stock, Notes, Reminders, Vehicle, Settings)
+|   |-- LedgerViewModelFactory.kt
+|   '-- SyncStatus.kt         # Cloud sync status models
 |
 |-- ui/
 |   |-- screens/
-|   |   |-- SummaryScreen.kt          # Home dashboard (1072 lines)
+|   |   |-- SummaryScreen.kt          # Home dashboard
 |   |   |-- PartiesScreen.kt          # Contact management
-|   |   |-- LedgerDetailScreen.kt     # Per-party transaction ledger (980 lines)
+|   |   |-- LedgerDetailScreen.kt     # Per-party transaction ledger
 |   |   |-- ExpensesScreen.kt         # Expense tracking
 |   |   |-- InventoryScreen.kt        # Coal stock management
 |   |   |-- StockDetailScreen.kt      # Per-mine stock detail
 |   |   |-- VehicleTrackerScreen.kt   # Fleet management, fuel logs & trip insights
+|   |   |-- VehicleModals.kt          # Fuel & maintenance entry modals
+|   |   |-- FuelReceipt.kt            # Smart 2-of-3 fuel receipt calculator
 |   |   |-- FuelTripFields.kt         # Trip planner, route selection & cost breakdown
+|   |   |-- TripDraft.kt              # Trip planning state & distance source tracking
+|   |   |-- TripEconomics.kt          # Trip transport cost & profitability math
 |   |   |-- TripMap.kt                # Interactive map with cached OSM tiles
+|   |   |-- TripRoutingService.kt     # Valhalla road routing & polyline encoder/decoder
 |   |   |-- TripLibrary.kt            # Saved favorite places & offline routes store
-|   |   |-- TripLibrarySync.kt        # Firestore sync & polyline encoding for TripLibrary
+|   |   |-- TripLibrarySync.kt        # Firestore sync & conflict handling for TripLibrary
 |   |   |-- PakistanPlacesDb.kt       # Offline SQLite Pakistan places lookup
 |   |   |-- MapsLinkParser.kt         # Google Maps share-link parser & resolver
+|   |   |-- SharedPlaceInbox.kt       # Incoming share-intent place queue
 |   |   |-- NotesScreen.kt            # Notes listing
 |   |   |-- NoteEditorScreen.kt       # Rich text editor
 |   |   |-- FoldersScreen.kt          # Folder management
@@ -266,9 +277,11 @@ app/src/main/java/com/example/awancoalledger/
 |   '-- theme/                        # Color, typography, and shape tokens
 |
 |-- utils/
-|   |-- ExportUtils.kt        # Native PDF generation (1125 lines)
-|   |-- XlsxWriter.kt         # Pure Kotlin .xlsx writer (224 lines)
+|   |-- ExportUtils.kt        # Native PDF generation
+|   |-- VehicleExportUtils.kt # Vehicle CSV & PDF report export (with trip costs)
+|   |-- XlsxWriter.kt         # Pure Kotlin .xlsx writer
 |   |-- DataExchangeUtils.kt  # JSON backup serialization and Base64 image encoding
+|   |-- BackupFolderManager.kt# External backup folder management
 |   |-- ReminderScheduler.kt  # AlarmManager integration for reminder alarms
 |   |-- NotificationHelper.kt # Android notification channel and delivery
 |   |-- AlarmSoundManager.kt  # Alarm audio playback
@@ -292,7 +305,7 @@ app/src/main/java/com/example/awancoalledger/
 ### Setup
 1. Clone the repository:
    ```bash
-   git clone https://github.com/talhaawan-044/Day-2-Day-Ledger.git
+   git clone https://github.com/talhaawan-044/Coal-Ledger.git
    ```
 2. Open the project in Android Studio.
 3. **Configure Firebase:**
