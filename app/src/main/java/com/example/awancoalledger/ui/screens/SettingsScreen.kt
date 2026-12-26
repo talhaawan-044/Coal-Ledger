@@ -63,26 +63,26 @@ enum class SettingsCategory(
         BACKUPS_AND_SYNC(
                 "Backups & Sync",
                 androidx.compose.material.icons.Icons.Outlined.CloudUpload,
-                androidx.compose.ui.graphics.Color(0xFF007AFF),
-                "Sync & Recovery"
+                SuccessGreen,
+                "Cloud sync, backups & restore"
         ),
         BUSINESS_PROFILE(
                 "Business Profile",
                 androidx.compose.material.icons.Icons.Outlined.Business,
-                androidx.compose.ui.graphics.Color(0xFF007AFF),
-                "Name, phone, logo"
+                iOSBlue,
+                "Name, phone, logo & signature"
         ),
         PRIVACY_SECURITY(
                 "Privacy & Security",
                 androidx.compose.material.icons.Icons.Outlined.Lock,
                 ErrorRed,
-                "App Pin, biometrics"
+                "App PIN, biometrics & lock"
         ),
         PREFERENCES(
                 "Preferences",
                 androidx.compose.material.icons.Icons.Outlined.SettingsSuggest,
                 iOSPurple,
-                "Dark mode, dock"
+                "Appearance, dock & defaults"
         )
 }
 
@@ -313,8 +313,22 @@ fun SettingsScreen(
         var showLogoutDialog by remember { mutableStateOf(false) }
         var showCountryDialog by remember { mutableStateOf(false) }
         var showDockCustomizationModal by remember { mutableStateOf(false) }
+        var showSavedLocationsSheet by remember { mutableStateOf(false) }
+        var savedLocationsCount by remember { mutableIntStateOf(0) }
         var lastClickTime by remember { mutableLongStateOf(0L) }
         var currentCategory by remember { mutableStateOf<SettingsCategory?>(null) }
+
+        val savedLocationsVersion by TripLibraryStore.version.collectAsState()
+        LaunchedEffect(user?.uid, showSavedLocationsSheet, savedLocationsVersion) {
+                if (!showSavedLocationsSheet) {
+                        val lib = try {
+                                tripLibraryStore(context).access()
+                        } catch (_: Exception) {
+                                TripLibrary()
+                        }
+                        savedLocationsCount = lib.places.size + lib.routes.size
+                }
+        }
 
         val dockItems by viewModel.dockItems.collectAsState()
 
@@ -472,189 +486,122 @@ fun SettingsScreen(
                                                         Spacer(modifier = Modifier.height(24.dp))
                                                 }
 
-                                                SettingsSection(title = "SETTINGS") {
-                                                        SettingsCategory.entries.forEachIndexed {
-                                                                index,
-                                                                category ->
-                                                                val badgeText: String?
-                                                                val badgeColor: Color?
-                                                                when (category) {
-                                                                        SettingsCategory
-                                                                                .BACKUPS_AND_SYNC -> {
-                                                                                if (user == null ||
-                                                                                                isAnonymous
-                                                                                ) {
-                                                                                        badgeText =
-                                                                                                "Guest"
-                                                                                        badgeColor =
-                                                                                                MaterialTheme
-                                                                                                        .colorScheme
-                                                                                                        .onSurfaceVariant
-                                                                                } else {
-                                                                                        badgeText =
-                                                                                                "Synced"
-                                                                                        badgeColor =
-                                                                                                SuccessGreen
-                                                                                }
-                                                                        }
-                                                                        SettingsCategory
-                                                                                .BUSINESS_PROFILE -> {
-                                                                                badgeText =
-                                                                                        bizName.takeIf {
-                                                                                                it.isNotBlank()
-                                                                                        }
-                                                                                                ?: "Set up"
-                                                                                badgeColor = null
-                                                                        }
-                                                                        SettingsCategory
-                                                                                .PRIVACY_SECURITY -> {
-                                                                                badgeText =
-                                                                                        if (appLock)
-                                                                                                "On"
-                                                                                        else "Off"
-                                                                                badgeColor =
-                                                                                        if (appLock)
-                                                                                                SuccessGreen
-                                                                                        else
-                                                                                                MaterialTheme
-                                                                                                        .colorScheme
-                                                                                                        .onSurfaceVariant
-                                                                        }
-                                                                        SettingsCategory
-                                                                                .PREFERENCES -> {
-                                                                                badgeText =
-                                                                                        when (themeMode) {
-                                                                                                SettingsRepository
-                                                                                                        .THEME_LIGHT ->
-                                                                                                        "Light"
-                                                                                                SettingsRepository
-                                                                                                        .THEME_DARK ->
-                                                                                                        "Dark"
-                                                                                                else ->
-                                                                                                        "System"
-                                                                                        }
-                                                                                badgeColor = null
-                                                                        }
-                                                                }
-                                                                SettingsHubRow(
-                                                                        icon = category.icon,
-                                                                        iconTint =
-                                                                                if (category ==
-                                                                                                SettingsCategory
-                                                                                                        .BACKUPS_AND_SYNC ||
-                                                                                                category ==
-                                                                                                        SettingsCategory
-                                                                                                                .BUSINESS_PROFILE
-                                                                                )
-                                                                                        MaterialTheme
-                                                                                                .colorScheme
-                                                                                                .primary
-                                                                                else category.color,
-                                                                        title = category.title,
-                                                                        subtitle =
-                                                                                category.subtitle,
-                                                                        trailingLabel = badgeText,
-                                                                        badgeColor = badgeColor,
-                                                                        isLast =
-                                                                                index ==
-                                                                                        SettingsCategory
-                                                                                                .entries
-                                                                                                .lastIndex,
-                                                                        onClick = {
-                                                                                currentCategory =
-                                                                                        category
-                                                                        }
-                                                                )
-                                                        }
+                                                val isSignedIn = user != null && !isAnonymous
+                                                val themeLabel = when (themeMode) {
+                                                        SettingsRepository.THEME_LIGHT -> "Light"
+                                                        SettingsRepository.THEME_DARK -> "Dark"
+                                                        else -> "System"
+                                                }
+
+                                                SettingsSection(title = "ACCOUNT & DATA") {
+                                                        SettingsHubRow(
+                                                                icon = SettingsCategory.BUSINESS_PROFILE.icon,
+                                                                iconTint = MaterialTheme.colorScheme.primary,
+                                                                title = SettingsCategory.BUSINESS_PROFILE.title,
+                                                                subtitle = SettingsCategory.BUSINESS_PROFILE.subtitle,
+                                                                trailingLabel = bizName.takeIf { it.isNotBlank() } ?: "Set up",
+                                                                onClick = { currentCategory = SettingsCategory.BUSINESS_PROFILE }
+                                                        )
+                                                        SettingsHubRow(
+                                                                icon = SettingsCategory.BACKUPS_AND_SYNC.icon,
+                                                                iconTint = SuccessGreen,
+                                                                title = SettingsCategory.BACKUPS_AND_SYNC.title,
+                                                                subtitle = SettingsCategory.BACKUPS_AND_SYNC.subtitle,
+                                                                trailingLabel = if (isSignedIn) "Synced" else "Guest",
+                                                                badgeColor = if (isSignedIn) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                onClick = { currentCategory = SettingsCategory.BACKUPS_AND_SYNC }
+                                                        )
+                                                        SettingsHubRow(
+                                                                icon = Icons.Outlined.BookmarkBorder,
+                                                                iconTint = iOSOrange,
+                                                                title = "Saved Locations",
+                                                                subtitle = "Favorite places & offline routes",
+                                                                trailingLabel = if (savedLocationsCount > 0) "$savedLocationsCount saved" else "None",
+                                                                isLast = true,
+                                                                onClick = { showSavedLocationsSheet = true }
+                                                        )
+                                                }
+
+                                                SettingsSection(title = "APP") {
+                                                        SettingsHubRow(
+                                                                icon = SettingsCategory.PRIVACY_SECURITY.icon,
+                                                                iconTint = ErrorRed,
+                                                                title = SettingsCategory.PRIVACY_SECURITY.title,
+                                                                subtitle = SettingsCategory.PRIVACY_SECURITY.subtitle,
+                                                                trailingLabel = if (appLock) "On" else "Off",
+                                                                badgeColor = if (appLock) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                onClick = { currentCategory = SettingsCategory.PRIVACY_SECURITY }
+                                                        )
+                                                        SettingsHubRow(
+                                                                icon = SettingsCategory.PREFERENCES.icon,
+                                                                iconTint = iOSPurple,
+                                                                title = SettingsCategory.PREFERENCES.title,
+                                                                subtitle = SettingsCategory.PREFERENCES.subtitle,
+                                                                trailingLabel = themeLabel,
+                                                                isLast = true,
+                                                                onClick = { currentCategory = SettingsCategory.PREFERENCES }
+                                                        )
                                                 }
 
                                                 if (!appVersion.isNullOrBlank()) {
                                                         Text(
                                                                 text = "Coal Ledger · v$appVersion",
-                                                                color =
-                                                                        MaterialTheme.colorScheme
-                                                                                .onSurfaceVariant
-                                                                                .copy(alpha = 0.6f),
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                                                                 fontSize = 12.sp,
                                                                 fontWeight = FontWeight.Medium,
-                                                                modifier =
-                                                                        Modifier.fillMaxWidth()
-                                                                                .padding(
-                                                                                        top = 4.dp,
-                                                                                        bottom =
-                                                                                                8.dp
-                                                                                ),
-                                                                textAlign =
-                                                                        androidx.compose.ui.text
-                                                                                .style.TextAlign
-                                                                                .Center
+                                                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp),
+                                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
                                                         )
                                                 }
                                         }
                                 } else {
                                         Column(modifier = Modifier.fillMaxSize()) {
                                                 Row(
-                                                        verticalAlignment =
-                                                                Alignment.CenterVertically,
-                                                        modifier =
-                                                                Modifier.fillMaxWidth()
-                                                                        .padding(
-                                                                                top = 4.dp,
-                                                                                bottom = 20.dp
-                                                                        )
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(top = 6.dp, bottom = 20.dp)
                                                 ) {
                                                         Surface(
                                                                 onClick = {
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                                         currentCategory = null
                                                                 },
                                                                 shape = CircleShape,
-                                                                color =
-                                                                        MaterialTheme.colorScheme
-                                                                                .surface,
-                                                                border =
-                                                                        BorderStroke(
-                                                                                0.5.dp,
-                                                                                MaterialTheme
-                                                                                        .colorScheme
-                                                                                        .outlineVariant
-                                                                                        .copy(
-                                                                                                alpha =
-                                                                                                        0.25f
-                                                                                        )
-                                                                        ),
+                                                                color = MaterialTheme.colorScheme.surface,
+                                                                border = BorderStroke(
+                                                                        0.5.dp,
+                                                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                                                                ),
                                                                 modifier = Modifier.size(38.dp)
                                                         ) {
-                                                                Box(
-                                                                        contentAlignment =
-                                                                                Alignment.Center
-                                                                ) {
+                                                                Box(contentAlignment = Alignment.Center) {
                                                                         Icon(
-                                                                                imageVector =
-                                                                                        Icons.AutoMirrored
-                                                                                                .Outlined
-                                                                                                .ArrowBack,
-                                                                                contentDescription =
-                                                                                        "Back",
-                                                                                tint =
-                                                                                        MaterialTheme
-                                                                                                .colorScheme
-                                                                                                .onSurface,
-                                                                                modifier =
-                                                                                        Modifier.size(
-                                                                                                20.dp
-                                                                                        )
+                                                                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                                                                contentDescription = "Back",
+                                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                                modifier = Modifier.size(20.dp)
                                                                         )
                                                                 }
                                                         }
                                                         Spacer(modifier = Modifier.width(14.dp))
-                                                        Text(
-                                                                text = targetCategory.title,
-                                                                color =
-                                                                        MaterialTheme.colorScheme
-                                                                                .onBackground,
-                                                                fontSize = 24.sp,
-                                                                fontWeight = FontWeight.Bold
-                                                        )
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                                Text(
+                                                                        text = targetCategory.title,
+                                                                        color = MaterialTheme.colorScheme.onBackground,
+                                                                        fontSize = 24.sp,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis
+                                                                )
+                                                                Text(
+                                                                        text = targetCategory.subtitle,
+                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                        fontSize = 13.sp,
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis
+                                                                )
+                                                        }
                                                 }
                                                 when (targetCategory) {
                                                         SettingsCategory.BACKUPS_AND_SYNC -> {
@@ -1064,82 +1011,27 @@ fun SettingsScreen(
                                                                                 }
                                                                         }
                                                                         HorizontalDivider(
-                                                                                modifier =
-                                                                                        Modifier.padding(
-                                                                                                start =
-                                                                                                        16.dp
-                                                                                        ),
+                                                                                modifier = Modifier.padding(start = 16.dp),
                                                                                 thickness = 0.5.dp,
-                                                                                color =
-                                                                                        MaterialTheme
-                                                                                                .colorScheme
-                                                                                                .outlineVariant
-                                                                                                .copy(
-                                                                                                        alpha =
-                                                                                                                0.5f
-                                                                                                )
+                                                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                                                                         )
-                                                                        Row(
-                                                                                modifier =
-                                                                                        Modifier.fillMaxWidth()
-                                                                                                .clickable {
-                                                                                                        runCatching {
-                                                                                                                folderPickerLauncher.launch(null)
-                                                                                                        }.onFailure {
-                                                                                                                Toast.makeText(
-                                                                                                                        context,
-                                                                                                                        "No folder picker found on this device.",
-                                                                                                                        Toast.LENGTH_LONG
-                                                                                                                ).show()
-                                                                                                        }
-                                                                                                }
-                                                                                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                                                                                verticalAlignment = Alignment.CenterVertically
+                                                                        SettingsRow(
+                                                                                icon = Icons.Outlined.FolderOpen,
+                                                                                title = "Backup Folder",
+                                                                                subtitle = backupFolderLabel.ifBlank { "In-app only" },
+                                                                                subtitleColor = if (backupFolderLabel.isBlank()) iOSOrange else null,
+                                                                                color = MaterialTheme.colorScheme.primary
                                                                         ) {
-                                                                                Box(
-                                                                                        modifier =
-                                                                                                Modifier.size(30.dp)
-                                                                                                        .clip(RoundedCornerShape(8.dp))
-                                                                                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                                                                                        contentAlignment = Alignment.Center
-                                                                                ) {
-                                                                                        Icon(
-                                                                                                imageVector = Icons.Outlined.FolderOpen,
-                                                                                                contentDescription = null,
-                                                                                                tint = MaterialTheme.colorScheme.primary,
-                                                                                                modifier = Modifier.size(18.dp)
-                                                                                        )
+                                                                                runCatching {
+                                                                                        folderPickerLauncher.launch(null)
+                                                                                }.onFailure {
+                                                                                        Toast.makeText(
+                                                                                                context,
+                                                                                                "No folder picker found on this device.",
+                                                                                                Toast.LENGTH_LONG
+                                                                                        ).show()
                                                                                 }
-                                                                                Spacer(modifier = Modifier.width(12.dp))
-                                                                                Column(modifier = Modifier.weight(1f)) {
-                                                                                        Text(
-                                                                                                text = "Backup Folder",
-                                                                                                fontSize = 16.sp,
-                                                                                                fontWeight = FontWeight.Medium,
-                                                                                                color = MaterialTheme.colorScheme.onSurface
-                                                                                        )
-                                                                                        Spacer(modifier = Modifier.height(1.dp))
-                                                                                        Text(
-                                                                                                text = backupFolderLabel.ifBlank { "In-app only" },
-                                                                                                fontSize = 12.sp,
-                                                                                                color = if (backupFolderLabel.isBlank()) iOSOrange else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                                                maxLines = 1,
-                                                                                                overflow = TextOverflow.Ellipsis
-                                                                                        )
-                                                                                }
-                                                                                Spacer(modifier = Modifier.width(8.dp))
-                                                                                Icon(
-                                                                                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                                                                        contentDescription = null,
-                                                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                                                                        modifier = Modifier.size(20.dp)
-                                                                                )
                                                                         }
-                                                                        HorizontalDivider(
-                                                                                modifier = Modifier.padding(start = 58.dp),
-                                                                                thickness = 0.5.dp,
-                                                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                                                        )
                                                                         SettingsRow(
                                                                                 Icons.Outlined
                                                                                         .History,
@@ -1553,10 +1445,7 @@ fun SettingsScreen(
                                                                                         .Public,
                                                                                 "Country Code",
                                                                                 "${countryConfig.name} (${countryConfig.code})",
-                                                                                color =
-                                                                                        MaterialTheme
-                                                                                                .colorScheme
-                                                                                                .primary
+                                                                                color = iOSPurple
                                                                         ) {
                                                                                 showCountryDialog =
                                                                                         true
@@ -2188,7 +2077,7 @@ fun SettingsScreen(
                                                                                 Icons.Outlined
                                                                                         .LocalShipping,
                                                                                 "Oil Change Interval",
-                                                                                "$oilInterval km",
+                                                                                "%,d km".format(oilInterval),
                                                                                 color = iOSOrange,
                                                                                 isLast = true
                                                                         ) {
@@ -2324,6 +2213,13 @@ fun SettingsScreen(
                                 currentItems = dockItems,
                                 onDismiss = { showDockCustomizationModal = false },
                                 onSave = { selected -> viewModel.updateDockItems(selected) }
+                        )
+                }
+
+                if (showSavedLocationsSheet) {
+                        SavedLocationsSettingsSheet(
+                                onDismiss = { showSavedLocationsSheet = false },
+                                onCountChanged = { savedLocationsCount = it }
                         )
                 }
 
