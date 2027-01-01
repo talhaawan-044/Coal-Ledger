@@ -14,6 +14,7 @@ import android.content.Context
 import com.example.awancoalledger.utils.DataExchangeUtils
 import com.example.awancoalledger.ui.screens.SAVED_PLACES_COLLECTION
 import com.example.awancoalledger.ui.screens.SAVED_ROUTES_COLLECTION
+import com.example.awancoalledger.ui.screens.enqueueTripLibrarySync
 import com.example.awancoalledger.ui.screens.applyRemotePlaceToLibrary
 import com.example.awancoalledger.ui.screens.applyRemoteRouteToLibrary
 import com.example.awancoalledger.ui.screens.removeRemotePlaceFromLibrary
@@ -894,6 +895,7 @@ class SyncManager(
                     tripMotorway = data["tripMotorway"] as? Boolean,
                     tripAvoidMotorways = data["tripAvoidMotorways"] as? Boolean,
                     tripCosts = TripCosts.decode(data["tripCosts"] as? String),
+                    tripOutboundKm = (data["tripOutboundKm"] as? Number)?.toDouble()?.takeIf { isRoundTrip == true && it > 0 && it < km },
                     tripOdometerLinked = data["tripOdometerLinked"] as? Boolean,
                     tripOdometerEstimated = data["tripOdometerEstimated"] as? Boolean
                 ) else null,
@@ -1322,9 +1324,9 @@ class SyncManager(
 
             val tripLibrary = tripLibraryStore(context, userId).access()
             val placeIds = tripLibrary.places.map(::savedPlaceSyncId) + tripLibrary.deletedPlaces.orEmpty().keys
-            placeIds.distinct().forEach { enqueueSyncWorker(SAVED_PLACES_COLLECTION, it) }
+            placeIds.distinct().forEach { enqueueTripLibrarySync(context, userId, SAVED_PLACES_COLLECTION, it) }
             val routeIds = tripLibrary.routes.map(::savedRouteSyncId) + tripLibrary.deletedRoutes.orEmpty().keys
-            routeIds.distinct().forEach { enqueueSyncWorker(SAVED_ROUTES_COLLECTION, it) }
+            routeIds.distinct().forEach { enqueueTripLibrarySync(context, userId, SAVED_ROUTES_COLLECTION, it) }
             
             val details = StringBuilder().apply {
                 append("Items Synced to Cloud:\n\n")
@@ -1600,7 +1602,7 @@ class SyncManager(
     }
 
     private suspend fun uploadEntity(userId: String, collection: String, syncId: String, data: Map<String, Any>) {
-        enqueueSyncWorker(collection, syncId)
+        enqueueSyncWorker(userId, collection, syncId)
     }
 
     // ── Deletion Helpers ──────────────────────────────────────────────────────
@@ -1620,12 +1622,14 @@ class SyncManager(
     suspend fun deleteStockEntry(entry: StockEntry) = deleteEntity("stock_entries", entry.syncId)
 
     private suspend fun deleteEntity(collection: String, syncId: String) {
-        enqueueSyncWorker(collection, syncId)
+        val userId = firebaseManager.getUserId() ?: return
+        enqueueSyncWorker(userId, collection, syncId)
     }
 
-    private fun enqueueSyncWorker(collection: String, syncId: String) {
+    private fun enqueueSyncWorker(userId: String, collection: String, syncId: String) {
+        if (firebaseManager.getUserId() != userId) return
         val workManager = androidx.work.WorkManager.getInstance(context)
-        val workData = androidx.work.workDataOf("collection" to collection, "syncId" to syncId)
+        val workData = androidx.work.workDataOf("owner" to userId, "collection" to collection, "syncId" to syncId)
         val constraints = androidx.work.Constraints.Builder()
             .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
             .build()
@@ -1633,6 +1637,6 @@ class SyncManager(
             .setConstraints(constraints)
             .setInputData(workData)
             .build()
-        workManager.enqueueUniqueWork("sync_${collection}_${syncId}", androidx.work.ExistingWorkPolicy.REPLACE, request)
+        workManager.enqueueUniqueWork("sync_${userId}_${collection}_${syncId}", androidx.work.ExistingWorkPolicy.REPLACE, request)
     }
 }

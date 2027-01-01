@@ -8,6 +8,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
 import android.util.Log
 import com.example.awancoalledger.data.*
@@ -17,6 +18,9 @@ import com.example.awancoalledger.ui.screens.placeToFirestoreMap
 import com.example.awancoalledger.ui.screens.routeToFirestoreMap
 import com.example.awancoalledger.ui.screens.tripLibraryStore
 import com.example.awancoalledger.utils.DataExchangeUtils
+
+internal fun matchesSyncOwner(expectedOwner: String?, activeUserId: String?): Boolean =
+    !activeUserId.isNullOrBlank() && expectedOwner == activeUserId
 
 class SyncWorker(
     private val context: Context,
@@ -34,6 +38,9 @@ class SyncWorker(
         
         val userId = auth.currentUser?.uid ?: return Result.failure()
 
+        // Never replay queued work (including legacy jobs without an owner) under another account.
+        if (!matchesSyncOwner(inputData.getString("owner"), userId)) return Result.failure()
+
         val map = getMapForEntity(dao, collection, syncId, userId, context, app)
         
         if (map == null) {
@@ -46,6 +53,8 @@ class SyncWorker(
                 .collection(collection).document(syncId)
                 .set(map, SetOptions.merge()).await()
             Result.success()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("SyncWorker", "Failed to sync $collection/$syncId", e)
             Result.retry()
@@ -164,6 +173,7 @@ class SyncWorker(
                 data["tripMotorway"] = e.trip?.tripMotorway ?: FieldValue.delete()
                 data["tripAvoidMotorways"] = e.trip?.tripAvoidMotorways ?: FieldValue.delete()
                 data["tripCosts"] = e.trip?.tripCosts?.encode() ?: FieldValue.delete()
+                data["tripOutboundKm"] = e.trip?.tripOutboundKm ?: FieldValue.delete()
                 data["tripOdometerLinked"] = e.trip?.tripOdometerLinked ?: FieldValue.delete()
                 data["tripOdometerEstimated"] = e.trip?.tripOdometerEstimated ?: FieldValue.delete()
                 data["note"] = e.note?.trim()?.takeIf { it.isNotEmpty() } ?: FieldValue.delete()
