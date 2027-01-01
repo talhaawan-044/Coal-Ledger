@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.awancoalledger.data.FuelTrip
 import com.example.awancoalledger.data.FuelEntry
+import com.example.awancoalledger.ui.components.IosSwitch
 import com.example.awancoalledger.ui.components.LiquidSegmentedControl
 import com.example.awancoalledger.ui.theme.iOSGreen
 import com.example.awancoalledger.ui.theme.iOSOrange
@@ -628,12 +629,9 @@ internal fun TripFields(
                         )
                     }
                 }
-                Switch(
+                IosSwitch(
                     checked = draft.enabled,
-                    onCheckedChange = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        draft.enabled = it
-                    }
+                    onCheckedChange = { draft.enabled = it }
                 )
             }
             if (draft.enabled) {

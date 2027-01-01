@@ -109,8 +109,6 @@ fun SettingsScreen(
         val hideScreenPreview by viewModel.isHideScreenPreviewEnabled.collectAsState()
         val isUsingDefaultPin by viewModel.isUsingDefaultPin.collectAsState()
         val themeMode by viewModel.themeMode.collectAsState()
-        val liquidGlass by viewModel.isLiquidGlassEnabled.collectAsState()
-        val glassIntensity by viewModel.liquidGlassIntensity.collectAsState()
         val logoUri by viewModel.companyLogoUri.collectAsState(initial = null)
         val signatureUri by viewModel.signatureUri.collectAsState(initial = null)
         val oilInterval by viewModel.oilChangeInterval.collectAsState()
@@ -2045,37 +2043,11 @@ fun SettingsScreen(
                                                                                 Icons.Outlined
                                                                                         .ViewCarousel,
                                                                                 "Customize Dock",
-                                                                                color = SuccessGreen
+                                                                                color = SuccessGreen,
+                                                                                isLast = true
                                                                         ) {
                                                                                 showDockCustomizationModal =
                                                                                         true
-                                                                        }
-                                                                        SettingsToggleRow(
-                                                                                Icons.Outlined
-                                                                                        .BlurOn,
-                                                                                "Liquid Glass Dock",
-                                                                                liquidGlass,
-                                                                                color =
-                                                                                        MaterialTheme
-                                                                                                .colorScheme
-                                                                                                .primary,
-                                                                                isLast =
-                                                                                        !liquidGlass
-                                                                        ) {
-                                                                                haptic.performHapticFeedback(
-                                                                                        HapticFeedbackType
-                                                                                                .LongPress
-                                                                                )
-                                                                                viewModel
-                                                                                        .toggleLiquidGlass(
-                                                                                                it
-                                                                                        )
-                                                                        }
-                                                                        if (liquidGlass) {
-                                                                                DockGlassIntensityRow(
-                                                                                        glassIntensity,
-                                                                                        viewModel::setLiquidGlassIntensity
-                                                                                )
                                                                         }
                                                                 }
 

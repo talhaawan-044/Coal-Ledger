@@ -27,8 +27,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.example.awancoalledger.ui.components.backdrop.backdrops.SnapshotBackdrop
 
-private const val ALERT_FROST_ALPHA_DARK = 0.80f
-private const val ALERT_FROST_ALPHA_LIGHT = 0.72f
+private const val ALERT_FROST_ALPHA_DARK = 0.66f
+private const val ALERT_FROST_ALPHA_LIGHT = 0.58f
 
 @Composable
 internal fun Modifier.alertGlass(shape: RoundedCornerShape): Modifier {

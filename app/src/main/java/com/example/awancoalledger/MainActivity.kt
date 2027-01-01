@@ -36,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -74,15 +75,12 @@ import com.example.awancoalledger.ui.screens.OilCycleDetailScreen
 import com.example.awancoalledger.ui.screens.VehicleTrackerScreen
 import com.example.awancoalledger.utils.ReminderScheduler
 import com.example.awancoalledger.utils.NotificationHelper
-import com.example.awancoalledger.ui.components.DockBackdrop
 import com.example.awancoalledger.ui.components.DockTabItem
+import com.example.awancoalledger.ui.components.FloatingBottomBar
 import com.example.awancoalledger.ui.components.IOSAlertDialog
 import com.example.awancoalledger.ui.components.IOSDialogButton
-import com.example.awancoalledger.ui.components.LiquidGlassBottomBar
 import com.example.awancoalledger.ui.components.LocalAppBackdrop
-import com.example.awancoalledger.ui.components.LocalGlassIntensity
 import com.example.awancoalledger.ui.components.LocalLiquidGlassEnabled
-import com.example.awancoalledger.ui.components.LocalNavBarGlass
 import com.example.awancoalledger.ui.components.LocalPageBackdrop
 import com.example.awancoalledger.ui.components.PopupTapOriginTracker
 import com.example.awancoalledger.ui.components.backdrop.backdrops.LayerBackdrop
@@ -91,7 +89,6 @@ import com.example.awancoalledger.ui.components.backdrop.backdrops.rememberLayer
 import com.example.awancoalledger.ui.components.backdrop.backdrops.rememberSnapshotBackdrop
 import com.example.awancoalledger.ui.components.backdrop.backdrops.snapshotBackdropSource
 import com.example.awancoalledger.ui.components.isGlassSupported
-import com.example.awancoalledger.ui.components.rememberDockBackdrop
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.core.app.ActivityCompat
@@ -103,7 +100,6 @@ import com.example.awancoalledger.viewmodel.LedgerViewModelFactory
 import androidx.compose.animation.*
 import kotlinx.coroutines.launch
 
-import dev.chrisbanes.haze.*
 import androidx.compose.animation.core.*
 
 class MainActivity : FragmentActivity() {
@@ -167,8 +163,6 @@ class MainActivity : FragmentActivity() {
                 else -> systemDark
             }
             val accentColorHex by settingsViewModel.accentColorHex.collectAsState()
-            val liquidGlass by settingsViewModel.isLiquidGlassEnabled.collectAsState()
-            val glassIntensity by settingsViewModel.liquidGlassIntensity.collectAsState()
 
             AwanCoalLedgerTheme(darkTheme = isDarkMode, accentColorHex = accentColorHex) {
                 val windowBackground = MaterialTheme.colorScheme.background
@@ -181,9 +175,7 @@ class MainActivity : FragmentActivity() {
                 val appBackdrop = rememberLayerBackdrop(onDraw = paintBackdrop)
                 PopupTapOriginTracker()
                 CompositionLocalProvider(
-                    LocalLiquidGlassEnabled provides liquidGlass,
-                    LocalNavBarGlass provides liquidGlass,
-                    LocalGlassIntensity provides glassIntensity,
+                    LocalLiquidGlassEnabled provides true,
                     LocalAppBackdrop provides appBackdrop,
                 ) {
                 val isLocked by settingsViewModel.isLocked.collectAsState()
@@ -449,12 +441,9 @@ class MainActivity : FragmentActivity() {
 fun MainAppContainer(factory: LedgerViewModelFactory, appBackdrop: LayerBackdrop) {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val hazeState = remember { HazeState() }
     val pageBackdrop = rememberSnapshotBackdrop()
     val settingsViewModel: com.example.awancoalledger.viewmodel.features.SettingsViewModel = viewModel(factory = factory)
     val dashboardViewModel: com.example.awancoalledger.viewmodel.features.DashboardViewModel = viewModel(factory = factory)
-    val liquidGlass by settingsViewModel.isLiquidGlassEnabled.collectAsState()
-    val glassIntensity by settingsViewModel.liquidGlassIntensity.collectAsState()
     val dockItems by settingsViewModel.dockItems.collectAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
@@ -462,43 +451,51 @@ fun MainAppContainer(factory: LedgerViewModelFactory, appBackdrop: LayerBackdrop
     val showBottomBar =
         currentRoute == "summary" || currentRoute == "settings" || currentRoute in dockItems
     val glassSupported = isGlassSupported()
-    val rememberedDockBackdrop = remember(appBackdrop) { DockBackdrop(appBackdrop) }
-    val dockBackdrop = if (showBottomBar && liquidGlass && glassSupported) {
-        rememberedDockBackdrop
-    } else {
-        null
-    }
-    val useFrostedFallback = showBottomBar && liquidGlass && !glassSupported
 
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-
+    val availableTabs = remember {
+        mapOf(
+            "parties" to DockTabItem("Contacts", "parties", Icons.Rounded.People, Icons.Outlined.People),
+            "expenses" to DockTabItem("Expenses", "expenses", Icons.Rounded.Payments, Icons.Outlined.Payments),
+            "inventory" to DockTabItem("Inventory", "inventory", Icons.Rounded.Layers, Icons.Outlined.Layers),
+            "notes" to DockTabItem("Notes", "notes", Icons.Rounded.Description, Icons.Outlined.Description),
+            "vehicle_tracker" to DockTabItem("Vehicles", "vehicle_tracker", Icons.Rounded.LocalShipping, Icons.Outlined.LocalShipping)
+        )
+    }
+    val dockTabItems = remember(dockItems) {
+        buildList {
+            add(DockTabItem("Home", "summary", Icons.Rounded.Home, Icons.Outlined.Home))
+            dockItems.mapNotNullTo(this) { availableTabs[it] }
+            add(DockTabItem("Settings", "settings", Icons.Rounded.Settings, Icons.Outlined.Settings))
+        }
+    }
+    var lastSelectedIndex by remember { mutableIntStateOf(0) }
+    val matchedIndex = dockTabItems.indexOfFirst { it.route == currentRoute }
+    val selectedIndex = if (matchedIndex >= 0) {
+        matchedIndex
+    } else {
+        lastSelectedIndex.coerceIn(0, (dockTabItems.size - 1).coerceAtLeast(0))
+    }
+    LaunchedEffect(matchedIndex) {
+        if (matchedIndex >= 0) lastSelectedIndex = matchedIndex
+    }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
-            if (showBottomBar) {
-                val availableTabs = mapOf(
-                    "parties" to DockTabItem("Contacts", "parties", Icons.Rounded.People),
-                    "expenses" to DockTabItem("Expenses", "expenses", Icons.Rounded.Payments),
-                    "inventory" to DockTabItem("Inventory", "inventory", Icons.Rounded.Layers),
-                    "notes" to DockTabItem("Notes", "notes", Icons.Rounded.Description),
-                    "vehicle_tracker" to DockTabItem("Vehicles", "vehicle_tracker", Icons.Rounded.LocalShipping)
-                )
-                val items = buildList {
-                    add(DockTabItem("Home", "summary", Icons.Rounded.Home))
-                    dockItems.mapNotNullTo(this) { availableTabs[it] }
-                    add(DockTabItem("Settings", "settings", Icons.Rounded.Settings))
-                }
-                val selectedIndex = items.indexOfFirst { it.route == currentRoute }.coerceAtLeast(0)
-
-                LiquidGlassBottomBar(
-                    tabs = items,
+            AnimatedVisibility(
+                visible = showBottomBar,
+                enter = slideInVertically(
+                    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                ) { it / 2 } + fadeIn(animationSpec = tween(durationMillis = 220)),
+                exit = slideOutVertically(
+                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+                ) { it / 2 } + fadeOut(animationSpec = tween(durationMillis = 160))
+            ) {
+                FloatingBottomBar(
+                    tabs = dockTabItems,
                     selectedIndex = selectedIndex,
-                    liquidGlassEnabled = liquidGlass,
-                    glassIntensity = glassIntensity,
-                    dockBackdrop = dockBackdrop,
-                    hazeState = hazeState,
                     onTabSelected = { item ->
                         if (item.route != currentRoute) {
                             if (item.route == "summary") {
@@ -521,11 +518,11 @@ fun MainAppContainer(factory: LedgerViewModelFactory, appBackdrop: LayerBackdrop
                 )
             }
         }
-    ) { padding ->
-        val backdropModifier = when {
-            liquidGlass && glassSupported -> Modifier.layerBackdrop(appBackdrop).snapshotBackdropSource(pageBackdrop)
-            useFrostedFallback -> Modifier.haze(hazeState)
-            else -> Modifier.padding(padding)
+    ) { _ ->
+        val backdropModifier = if (glassSupported) {
+            Modifier.layerBackdrop(appBackdrop).snapshotBackdropSource(pageBackdrop)
+        } else {
+            Modifier
         }
         CompositionLocalProvider(LocalPageBackdrop provides pageBackdrop) {
         Box(modifier = Modifier.fillMaxSize().then(backdropModifier)) {

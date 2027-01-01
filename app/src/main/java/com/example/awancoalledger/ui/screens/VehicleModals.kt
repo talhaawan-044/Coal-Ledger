@@ -339,7 +339,7 @@ fun AddVehicleModal(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Switch(
+                        IosSwitch(
                                 checked = isPrimary,
                                 onCheckedChange = { isPrimary = it }
                         )

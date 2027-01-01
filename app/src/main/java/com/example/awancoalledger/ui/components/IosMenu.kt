@@ -1,5 +1,6 @@
 package com.example.awancoalledger.ui.components
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
@@ -73,6 +74,7 @@ import com.example.awancoalledger.ui.components.backdrop.backdrops.SnapshotBackd
 import com.example.awancoalledger.ui.components.backdrop.drawBackdrop
 import com.example.awancoalledger.ui.components.backdrop.effects.blur
 import com.example.awancoalledger.ui.components.backdrop.effects.colorControls
+import com.example.awancoalledger.ui.components.backdrop.effects.lens
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
@@ -138,7 +140,7 @@ fun Modifier.iosMenuPanel(
     val backdropFrost = blurs && backdrop != null && isGlassSupported() && !stillMissing
     val hazeFrost = blurs && !backdropFrost && hazeState != null
     val fill = fillOverride ?: if (backdropFrost || hazeFrost) {
-        colors.fill.copy(alpha = frostAlpha ?: if (colors.dark) 0.80f else 0.72f)
+        colors.fill.copy(alpha = frostAlpha ?: if (colors.dark) 0.66f else 0.58f)
     } else {
         colors.fill
     }
@@ -179,6 +181,14 @@ fun Modifier.menuBackdropFrost(backdrop: Backdrop, shape: Shape, fill: Color): M
     effects = {
         colorControls(saturation = 1.8f)
         blur(MENU_BLUR.toPx() * MENU_BACKDROP_SCALE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            lens(
+                refractionHeight = MENU_LENS_HEIGHT.toPx() * MENU_BACKDROP_SCALE,
+                refractionAmount = MENU_LENS_AMOUNT.toPx() * MENU_BACKDROP_SCALE,
+                depthEffect = true,
+                chromaticAberration = false,
+            )
+        }
     },
     highlight = null,
     shadow = null,
@@ -186,8 +196,10 @@ fun Modifier.menuBackdropFrost(backdrop: Backdrop, shape: Shape, fill: Color): M
     backdropScale = MENU_BACKDROP_SCALE,
 )
 
-private val MENU_BLUR = 24.dp
-private const val MENU_BACKDROP_SCALE = 0.25f
+private val MENU_BLUR = 18.dp
+private val MENU_LENS_HEIGHT = 18.dp
+private val MENU_LENS_AMOUNT = 22.dp
+private const val MENU_BACKDROP_SCALE = 0.45f
 private const val STILL_WAIT_MS = 150L
 
 enum class IosMenuPlacement {

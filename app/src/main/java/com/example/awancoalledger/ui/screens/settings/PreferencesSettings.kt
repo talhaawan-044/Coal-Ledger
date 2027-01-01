@@ -36,8 +36,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,39 +50,7 @@ import com.example.awancoalledger.utils.ParsedBackup
 import com.example.awancoalledger.viewmodel.features.SettingsViewModel
 import java.text.SimpleDateFormat
 import java.util.*
-import kotlin.math.roundToInt
 
-@Composable
-internal fun DockGlassIntensityRow(intensity: Int, onIntensityChange: (Int) -> Unit) {
-        val defaultIntensity = SettingsRepository.DEFAULT_LIQUID_GLASS_INTENSITY
-        val colors = MaterialTheme.colorScheme
-
-        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Glass Intensity", modifier = Modifier.weight(1f), fontSize = 16.sp)
-                        Text("$intensity%", color = colors.onSurfaceVariant, fontSize = 15.sp)
-                        TextButton(
-                                onClick = { onIntensityChange(defaultIntensity) },
-                                enabled = intensity != defaultIntensity
-                        ) { Text("Reset") }
-                }
-                IosSlider(
-                        value = intensity.toFloat(),
-                        onValueChange = { onIntensityChange(it.roundToInt()) },
-                        modifier =
-                                Modifier.fillMaxWidth().semantics {
-                                        contentDescription = "Glass Intensity"
-                                        stateDescription = "$intensity%"
-                                },
-                        valueRange = 0f..100f,
-                        steps = 19
-                )
-        }
-        HorizontalDivider(
-                modifier = Modifier.padding(start = 64.dp),
-                color = colors.outline.copy(alpha = 0.1f)
-        )
-}
 @Composable
 fun EditFieldDialog(field: Pair<String, String>, onDismiss: () -> Unit, onSave: (String) -> Unit) {
         val label = field.first
