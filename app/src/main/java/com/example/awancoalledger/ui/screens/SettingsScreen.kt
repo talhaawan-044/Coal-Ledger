@@ -313,6 +313,7 @@ fun SettingsScreen(
         var showLogoutDialog by remember { mutableStateOf(false) }
         var showCountryDialog by remember { mutableStateOf(false) }
         var showDockCustomizationModal by remember { mutableStateOf(false) }
+        var showWhatsNew by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
         var showSavedLocationsSheet by remember { mutableStateOf(false) }
         var savedLocationsCount by remember { mutableIntStateOf(0) }
         var lastClickTime by remember { mutableLongStateOf(0L) }
@@ -538,8 +539,16 @@ fun SettingsScreen(
                                                                 title = SettingsCategory.PREFERENCES.title,
                                                                 subtitle = SettingsCategory.PREFERENCES.subtitle,
                                                                 trailingLabel = themeLabel,
-                                                                isLast = true,
                                                                 onClick = { currentCategory = SettingsCategory.PREFERENCES }
+                                                        )
+                                                        SettingsHubRow(
+                                                                icon = Icons.Outlined.AutoAwesome,
+                                                                iconTint = MaterialTheme.colorScheme.primary,
+                                                                title = "What's New",
+                                                                subtitle = "New features and fixes",
+                                                                trailingLabel = "v${com.example.awancoalledger.ui.components.NOTES_VERSION}",
+                                                                isLast = true,
+                                                                onClick = { showWhatsNew = true }
                                                         )
                                                 }
 
@@ -2214,6 +2223,10 @@ fun SettingsScreen(
                                 onDismiss = { showDockCustomizationModal = false },
                                 onSave = { selected -> viewModel.updateDockItems(selected) }
                         )
+                }
+
+                if (showWhatsNew) {
+                        com.example.awancoalledger.ui.components.WhatsNewDialog { showWhatsNew = false }
                 }
 
                 if (showSavedLocationsSheet) {

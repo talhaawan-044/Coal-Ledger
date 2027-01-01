@@ -224,8 +224,10 @@ class MainActivity : FragmentActivity() {
                 val needsBackupFolderSetup by settingsViewModel.needsBackupFolderSetup.collectAsState()
                 val appContext = androidx.compose.ui.platform.LocalContext.current
 
+                var backupSetupChecked by remember { mutableStateOf(false) }
                 LaunchedEffect(Unit) {
                     settingsViewModel.checkBackupFolderSetup(appContext)
+                    backupSetupChecked = true
                 }
 
                 var backupSetupError by remember { mutableStateOf<String?>(null) }
@@ -359,6 +361,12 @@ class MainActivity : FragmentActivity() {
                 } else {
                     MainAppContainer(factory, appBackdrop)
                     SharedPlacePromptHost(appContext, factory)
+                    val pendingPlace by com.example.awancoalledger.ui.screens.SharedPlaceInbox.pending.collectAsState()
+                    if (backupSetupChecked && !needsBackupFolderSetup && !isCloudSyncing &&
+                        !needsRestart && cloudSyncError == null && pendingPlace == null
+                    ) {
+                        com.example.awancoalledger.ui.components.WhatsNewOnLaunch()
+                    }
                 }
                 }
             }
