@@ -213,19 +213,22 @@ class SettingsViewModel(
     fun updateCompanyLogoUri(context: Context, uri: Uri?) {
         viewModelScope.launch {
             if (uri == null) {
+                runCatching {
+                    val file = java.io.File(context.filesDir, "company_logo.png")
+                    if (file.exists()) file.delete()
+                }
                 settingsRepository.setCompanyLogoUri(null)
-                firebaseManager.deleteFile("company_logo.png")
+                settingsRepository.setCompanyLogoCleared(true)
+                settingsRepository.setSettingsLastUpdated(System.currentTimeMillis())
                 syncManager.uploadSettings()
             } else {
                 _isLogoUploading.value = true
                 val internalUri = com.example.awancoalledger.utils.DataExchangeUtils.copyImageToInternal(context, uri, "company_logo.png")
-                settingsRepository.setCompanyLogoUri(internalUri?.toString())
-                internalUri?.let { fileUri ->
-                    val downloadUrl = firebaseManager.uploadFile(fileUri, "company_logo.png")
-                    if (downloadUrl != null) {
-                        settingsRepository.setCompanyLogoUri(downloadUrl)
-                        syncManager.uploadSettings()
-                    }
+                if (internalUri != null) {
+                    settingsRepository.setCompanyLogoCleared(false)
+                    settingsRepository.setCompanyLogoUri("${internalUri}?ts=${System.currentTimeMillis()}")
+                    settingsRepository.setSettingsLastUpdated(System.currentTimeMillis())
+                    syncManager.uploadSettings()
                 }
                 _isLogoUploading.value = false
             }
@@ -235,26 +238,32 @@ class SettingsViewModel(
     fun updateSignatureUri(context: Context, uri: Uri?) {
         viewModelScope.launch {
             if (uri == null) {
+                runCatching {
+                    val file = java.io.File(context.filesDir, "signature.png")
+                    if (file.exists()) file.delete()
+                }
                 settingsRepository.setSignatureUri(null)
-                firebaseManager.deleteFile("signature.png")
+                settingsRepository.setSignatureCleared(true)
+                settingsRepository.setSettingsLastUpdated(System.currentTimeMillis())
                 syncManager.uploadSettings()
             } else {
                 _isSignatureUploading.value = true
                 val internalUri = com.example.awancoalledger.utils.DataExchangeUtils.copyImageToInternal(context, uri, "signature.png")
-                settingsRepository.setSignatureUri(internalUri?.toString())
-                internalUri?.let { fileUri ->
-                    val downloadUrl = firebaseManager.uploadFile(fileUri, "signature.png")
-                    if (downloadUrl != null) {
-                        settingsRepository.setSignatureUri(downloadUrl)
-                        syncManager.uploadSettings()
-                    }
+                if (internalUri != null) {
+                    settingsRepository.setSignatureCleared(false)
+                    settingsRepository.setSignatureUri("${internalUri}?ts=${System.currentTimeMillis()}")
+                    settingsRepository.setSettingsLastUpdated(System.currentTimeMillis())
+                    syncManager.uploadSettings()
                 }
                 _isSignatureUploading.value = false
             }
         }
     }
 
-    private fun syncAfterWrite() { viewModelScope.launch { syncManager.uploadSettings() } }
+    private fun syncAfterWrite() {
+        settingsRepository.setSettingsLastUpdated(System.currentTimeMillis())
+        viewModelScope.launch { syncManager.uploadSettings() }
+    }
     
     // Backup & Restore
     private val _autoSnapshots = MutableStateFlow<List<com.example.awancoalledger.utils.BackupSnapshotItem>>(emptyList())

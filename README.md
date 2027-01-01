@@ -14,16 +14,16 @@ A comprehensive, offline-first business management application built for the mod
 
 ---
 
-## Unreleased changes for v2.6.0
+## What's New in Version 2.7.0
 
-The [published v2.5.0 APK](https://github.com/talhaawan-044/Coal-Ledger/releases/tag/v2.5.0) predates these features.
+Version 2.7.0 brings the new expanding floating pill bottom navigation bar, unified liquid glass controls and pop-ups, Smart Route Import from Google Maps, an offline Pakistan places database, expanded and hardened Firestore cloud sync, and a refreshed iOS Settings experience.
 
-The development build introduces a major overhaul to the Vehicle Garage & Trip Planner, adds an offline Pakistan places database with Google Maps share support, expands cloud sync for trips and saved locations, and refreshes the iOS Settings experience.
-
-- **Trip Planner & Interactive Maps:** Plan road routes with motorway/avoid-motorway options, view route geometry on an interactive map with cached OSM tiles, and save routes for offline reuse.
-- **Trip Economics & Fuel Receipts:** Track per-trip costs (fuel, tolls, driver, loading/unloading, other fees), tonnage, freight revenue, profit, and margins. Fuel entry now supports smart 2-of-3 receipt math (amount, liters, price), partial fills, and linked odometer estimates.
+- **Expanding Floating Bottom Bar:** Replaced the glass dock with a solid opaque capsule bar that expands horizontally to reveal the active tab's label beside its icon, with outlined/filled icon pairs, smooth drag scrubbing, a bottom fade scrim, and show/hide transitions.
+- **Unified Liquid Glass Controls & Pop-ups:** Converted remaining Material switches (**Trip details**, **Primary vehicle**) to `IosSwitch`, locked Liquid Glass permanently on for toggles and pop-ups (removing the redundant Settings toggle and intensity slider), and added subtle Android 13+ edge lens refraction to menus and dialogs.
+- **Hardened Firestore Sync & Firebase Storage Removal:** Replaced `REPLACE` with `@Upsert` on `Stock`, `ReminderList`, and `Folder` to prevent cascade wipes, switched login/conflict restore to atomic pull-before-clear, moved logo/signature sync purely to Firestore Base64 with explicit clear flags, added `lastUpdated` protection plus `themeMode`/`accentColorHex`/`defaultCountryCode`/`dockItems` sync, synced full `Reminder` metadata (`parentSyncId`, `partySyncId`, `remindTime`, `recurrence`, `dateCreated`, nullable `dueDate`), and enforced `SyncWorker` owner guards.
+- **Smart Route Import & Trip Planner:** Share directions from Google Maps or paste a link in Trip Planner, review stops, calculate return legs separately, compare routes on an interactive map with cached OSM tiles, and save routes for offline reuse.
+- **Trip Economics & Fuel Receipts:** Track per-trip costs (fuel, tolls, driver, loading/unloading, other fees), tonnage, freight revenue, profit, and margins with decimal rounding, smart 2-of-3 receipt math, partial fills, and linked odometer estimates.
 - **Offline Pakistan Places & Google Maps Share Import:** Bundled offline SQLite places database (`pakistan_places.db.gz`) for instant city/town search without internet, plus share-to-app import directly from Google Maps links into Saved Locations.
-- **Expanded Firestore Cloud Sync:** Backward-compatible Room migrations (`v25 → v28`) add route metadata and `TripCosts` to `fuel_entries`. Saved places and offline routes now sync per-document to Firestore (`saved_places`, `saved_routes`) with polyline-encoded geometry and soft deletes. Very long routes sync with fewer map points. Manual ledger backups exclude saved locations and routes. Signed-out favorites stay on this device.
 - **Refined iOS Settings UI:** Reorganized into **Account & Data** and **App** sections with unified soft-tinted vector icon badges, improved Light & Dark mode contrast, and a dedicated **Saved Locations** sheet for managing favorites and offline routes.
 
 ---
@@ -117,7 +117,7 @@ Operating entirely offline via Room Database as the single source of truth, it e
 |:-:|
 | <img src="Screenshots/Notes_Folders_Screen.jpg" width="250"/> |
 
-> **Note:** Settings and Vehicle Garage screenshots reflect the **unreleased v2.6.0** UI captured directly on device (Light & Dark modes).
+> **Note:** Settings and Vehicle Garage screenshots reflect the **v2.7.0** UI captured directly on device (Light & Dark modes).
 
 ---
 

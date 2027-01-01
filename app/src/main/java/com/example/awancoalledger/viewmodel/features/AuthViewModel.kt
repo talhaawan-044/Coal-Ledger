@@ -63,25 +63,34 @@ class AuthViewModel(
         _cloudSyncError.value = null
     }
 
+    @Volatile private var pendingReplaceOnRetry = false
+
     fun retryCloudRestore() {
         if (firebaseManager.getUserId() == null || firebaseManager.isAnonymous()) return
         viewModelScope.launch {
-            restoreFromCloudInternal()
+            restoreFromCloudInternal(replaceLocalData = pendingReplaceOnRetry)
         }
     }
 
-    private suspend fun restoreFromCloudInternal() {
+    private suspend fun restoreFromCloudInternal(replaceLocalData: Boolean = false): Boolean {
         _cloudSyncError.value = null
         _isCloudSyncing.value = true
         syncManager.stopSync()
-        val pullResult = syncManager.pullAllFromCloud()
-        syncManager.startSync()
+        val pullResult = syncManager.pullAllFromCloud(replaceLocal = replaceLocalData)
+        // Keep listeners paused if a full account-switch restore failed so partial docs don't mix into un-cleared data.
+        if (pullResult.isSuccess || !replaceLocalData) {
+            syncManager.startSync()
+        }
         _isCloudSyncing.value = false
-        if (pullResult.isSuccess) {
+        return if (pullResult.isSuccess) {
+            pendingReplaceOnRetry = false
             _needsRestart.value = true
+            true
         } else {
+            if (replaceLocalData) pendingReplaceOnRetry = true
             _cloudSyncError.value = pullResult.exceptionOrNull()?.localizedMessage
                 ?: "Could not finish downloading your cloud data. Please check your internet connection and retry."
+            false
         }
     }
 
@@ -113,11 +122,10 @@ class AuthViewModel(
             // Sign in first so a failed login never wipes local data
             val result = firebaseManager.signInWithCredential(credential)
             if (result.isSuccess) {
-                syncManager.stopSync()
-                repository.clearAllData()
-                settingsRepository.clearImageUris()
-                restoreFromCloudInternal()
-                onSuccess()
+                // Local data is only replaced inside pullAllFromCloud() after the cloud download succeeds.
+                if (restoreFromCloudInternal(replaceLocalData = true)) {
+                    onSuccess()
+                }
             } else {
                 _cloudSyncError.value = result.exceptionOrNull()?.localizedMessage
                     ?: "Sign-in failed. Your local data was not changed."
@@ -203,10 +211,8 @@ class AuthViewModel(
                     isPendingLoginConfirmation = false
                     return@launch
                 }
-                syncManager.stopSync()
-                repository.clearAllData()
-                settingsRepository.clearImageUris()
-                restoreFromCloudInternal()
+                // Local data is only replaced inside pullAllFromCloud() after the cloud download succeeds.
+                restoreFromCloudInternal(replaceLocalData = true)
             }
             isPendingLoginConfirmation = false
         }

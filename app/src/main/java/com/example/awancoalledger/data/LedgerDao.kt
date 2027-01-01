@@ -74,7 +74,7 @@ interface LedgerDao {
     suspend fun hardDeleteExpense(expense: Expense)
 
     // Reminder Lists
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertReminderList(list: ReminderList): Long
 
     @Query("SELECT * FROM reminder_lists WHERE isDeleted = 0 ORDER BY `order` ASC")
@@ -115,7 +115,7 @@ interface LedgerDao {
     suspend fun hardDeleteReminder(reminder: Reminder)
 
     // Stocks
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertStock(stock: Stock): Long
 
     @Update
@@ -169,7 +169,7 @@ interface LedgerDao {
     suspend fun hardDeleteNote(note: Note)
 
     // Folders
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertFolder(folder: Folder): Long
 
     @Query("SELECT * FROM folders WHERE isDeleted = 0 ORDER BY name ASC")

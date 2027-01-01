@@ -14,11 +14,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal const val NOTES_VERSION = "2.6.0"
-// Show revised notes once to testers who saw the earlier 2.6.0 preview.
-private const val NOTES_REVISION = "$NOTES_VERSION-route-import"
+internal const val NOTES_VERSION = "2.7.0"
+private const val NOTES_REVISION = "$NOTES_VERSION-release"
 
 private val highlights = listOf(
+    "New expanding bottom bar" to
+        "The floating bottom bar now uses a solid pill design that expands to reveal each tab's label beside its icon, with smooth drag scrubbing and outlined/filled icons.",
+    "Refined liquid glass controls" to
+        "Every toggle switch now uses IosSwitch, the Liquid Glass toggle is always on for controls and pop-ups, and dialogs and menus feature subtle edge lens refraction on Android 13+.",
+    "Safer cloud sync & settings" to
+        "Account switching now finishes downloading from Firestore before replacing local data, prevents cascade wipes on Stock and Reminder list updates, protects brand images when local files are missing, and syncs theme, accent, country, dock layout, and full reminder details.",
     "Import routes from Google Maps" to
         "Share directions to Coal Ledger or paste a link in Trip Planner. Review stops, choose a vehicle and calculate the return separately. Save a draft on this device or use the route in a trip.",
     "Plan trips on the map" to

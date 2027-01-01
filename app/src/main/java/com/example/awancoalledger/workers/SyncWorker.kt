@@ -22,6 +22,15 @@ import com.example.awancoalledger.utils.DataExchangeUtils
 internal fun matchesSyncOwner(expectedOwner: String?, activeUserId: String?): Boolean =
     !activeUserId.isNullOrBlank() && expectedOwner == activeUserId
 
+internal fun resolveImageBase64ForSync(
+    localBase64: String?,
+    explicitlyCleared: Boolean
+): String? = when {
+    !localBase64.isNullOrBlank() -> localBase64
+    explicitlyCleared -> ""
+    else -> null
+}
+
 class SyncWorker(
     private val context: Context,
     params: WorkerParameters
@@ -128,13 +137,24 @@ class SyncWorker(
             "reminders" -> {
                 val r = dao.getReminderBySyncId(syncId) ?: return null
                 val listSyncId = dao.getAllReminderListsList().find { it.id == r.listId }?.syncId ?: return null
-                mapOf("schemaVersion" to 1, "isDeleted" to r.isDeleted, 
+                val parentSyncId = r.parentId?.let { dao.getReminderById(it)?.syncId }
+                val partySyncId = r.partyId?.let { dao.getPartyById(it)?.syncId }
+                mutableMapOf<String, Any>(
+                    "schemaVersion" to 1, "isDeleted" to r.isDeleted,
                     "title" to r.title, "note" to (r.note ?: ""),
                     "url" to (r.url ?: ""), "listSyncId" to listSyncId,
-                    "dueDate" to (r.dueDate ?: 0L), "isCompleted" to r.isCompleted,
+                    "isCompleted" to r.isCompleted,
                     "isFlagged" to r.isFlagged, "priority" to r.priority.name,
                     "category" to r.category.name,
-                    "syncId" to r.syncId, "lastUpdated" to r.lastUpdated)
+                    "recurrence" to r.recurrence.name,
+                    "dateCreated" to r.dateCreated,
+                    "syncId" to r.syncId, "lastUpdated" to r.lastUpdated
+                ).apply {
+                    put("dueDate", r.dueDate?.takeIf { it > 0L } ?: FieldValue.delete())
+                    put("remindTime", r.remindTime?.takeIf { it > 0L } ?: FieldValue.delete())
+                    put("parentSyncId", parentSyncId ?: FieldValue.delete())
+                    put("partySyncId", partySyncId ?: FieldValue.delete())
+                }
             }
             "stocks" -> {
                 val s = dao.getStockBySyncId(syncId) ?: return null
@@ -157,25 +177,29 @@ class SyncWorker(
                 val e = dao.getFuelEntryBySyncId(syncId) ?: return null
                 if (isInvalidDouble(e.mileage) || isInvalidDouble(e.liters) || isInvalidDouble(e.amount)) return null
                 val vehicleSyncId = dao.getVehicleById(e.vehicleId)?.syncId ?: ""
+                val safeTrip = e.trip?.takeIf { !isInvalidDouble(it.tripKm) && it.tripKm > 0.0 }
+                val safeOutboundKm = safeTrip?.tripOutboundKm?.takeIf {
+                    safeTrip.isRoundTrip == true && !isInvalidDouble(it) && it > 0.0 && it < safeTrip.tripKm
+                }
                 val data = mutableMapOf<String, Any>(
                     "schemaVersion" to 1, "isDeleted" to e.isDeleted,
                     "vehicleSyncId" to vehicleSyncId,
                     "mileage" to e.mileage, "liters" to e.liters, "amount" to e.amount,
-                    "tripFrom" to e.trip?.tripFrom.orEmpty(), "tripTo" to e.trip?.tripTo.orEmpty(),
-                    "tripKm" to (e.trip?.tripKm ?: 0.0),
-                    "tripVia" to e.trip?.tripVia.orEmpty(),
+                    "tripFrom" to safeTrip?.tripFrom.orEmpty(), "tripTo" to safeTrip?.tripTo.orEmpty(),
+                    "tripKm" to (safeTrip?.tripKm ?: 0.0),
+                    "tripVia" to safeTrip?.tripVia.orEmpty(),
                     "isFullTank" to e.countsAsFullTank(),
                     "date" to e.date, "syncId" to e.syncId, "lastUpdated" to e.lastUpdated
                 )
-                data["isRoundTrip"] = e.trip?.isRoundTrip ?: FieldValue.delete()
-                data["tripSource"] = e.trip?.tripSource ?: FieldValue.delete()
-                data["tripRoadLabel"] = e.trip?.tripRoadLabel ?: FieldValue.delete()
-                data["tripMotorway"] = e.trip?.tripMotorway ?: FieldValue.delete()
-                data["tripAvoidMotorways"] = e.trip?.tripAvoidMotorways ?: FieldValue.delete()
-                data["tripCosts"] = e.trip?.tripCosts?.encode() ?: FieldValue.delete()
-                data["tripOutboundKm"] = e.trip?.tripOutboundKm ?: FieldValue.delete()
-                data["tripOdometerLinked"] = e.trip?.tripOdometerLinked ?: FieldValue.delete()
-                data["tripOdometerEstimated"] = e.trip?.tripOdometerEstimated ?: FieldValue.delete()
+                data["isRoundTrip"] = safeTrip?.isRoundTrip ?: FieldValue.delete()
+                data["tripSource"] = safeTrip?.tripSource ?: FieldValue.delete()
+                data["tripRoadLabel"] = safeTrip?.tripRoadLabel ?: FieldValue.delete()
+                data["tripMotorway"] = safeTrip?.tripMotorway ?: FieldValue.delete()
+                data["tripAvoidMotorways"] = safeTrip?.tripAvoidMotorways ?: FieldValue.delete()
+                data["tripCosts"] = safeTrip?.tripCosts?.encode() ?: FieldValue.delete()
+                data["tripOutboundKm"] = safeOutboundKm ?: FieldValue.delete()
+                data["tripOdometerLinked"] = safeTrip?.tripOdometerLinked ?: FieldValue.delete()
+                data["tripOdometerEstimated"] = safeTrip?.tripOdometerEstimated ?: FieldValue.delete()
                 data["note"] = e.note?.trim()?.takeIf { it.isNotEmpty() } ?: FieldValue.delete()
                 data
             }
@@ -211,36 +235,35 @@ class SyncWorker(
             }
             "settings" -> {
                 val settingsRepository = app.settingsRepository
-                val logoUri = settingsRepository.getCompanyLogoUri()
-                val signatureUri = settingsRepository.getSignatureUri()
                 
                 val data = mutableMapOf<String, Any>(
                     "bizName" to settingsRepository.getBusinessName(),
                     "ownerName" to settingsRepository.getOwnerName(),
                     "bizPhone" to settingsRepository.getBusinessPhone(),
                     "bizAddress" to settingsRepository.getBusinessAddress(),
+                    "defaultCountryCode" to settingsRepository.getDefaultCountryCode(),
                     "darkMode" to settingsRepository.isDarkMode(),
+                    "themeMode" to settingsRepository.getThemeMode(),
+                    "accentColorHex" to settingsRepository.getAccentColorHex(),
+                    "dockItems" to settingsRepository.getDockItems(),
                     "appLock" to settingsRepository.isAppLockEnabled(),
                     "biometrics" to settingsRepository.isBiometricsEnabled(),
                     "appPin" to settingsRepository.getAppPin(),
                     "oilChangeInterval" to settingsRepository.getOilChangeInterval(),
-                    "lastUpdated" to System.currentTimeMillis()
+                    "lastUpdated" to (settingsRepository.getSettingsLastUpdated().takeIf { it > 0L } ?: System.currentTimeMillis())
                 )
 
-                if (logoUri == null) {
-                    data["logoUri"] = ""
-                } else if (logoUri.startsWith("http")) {
-                    data["logoUri"] = logoUri
-                }
+                // Preserve existing cloud images when the local file isn't present unless explicitly cleared.
+                resolveImageBase64ForSync(
+                    localBase64 = DataExchangeUtils.fileToBase64(context, "company_logo.png"),
+                    explicitlyCleared = settingsRepository.isCompanyLogoCleared()
+                )?.let { data["logoBase64"] = it }
 
-                if (signatureUri == null) {
-                    data["signatureUri"] = ""
-                } else if (signatureUri.startsWith("http")) {
-                    data["signatureUri"] = signatureUri
-                }
-                
-                data["logoBase64"] = DataExchangeUtils.fileToBase64(context, "company_logo.png") ?: ""
-                data["signatureBase64"] = DataExchangeUtils.fileToBase64(context, "signature.png") ?: ""
+                resolveImageBase64ForSync(
+                    localBase64 = DataExchangeUtils.fileToBase64(context, "signature.png"),
+                    explicitlyCleared = settingsRepository.isSignatureCleared()
+                )?.let { data["signatureBase64"] = it }
+
                 data
             }
             SAVED_PLACES_COLLECTION -> {

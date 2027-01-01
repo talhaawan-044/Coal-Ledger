@@ -91,13 +91,32 @@ class SettingsRepository(context: Context) {
     fun setAccentColorHex(value: String) = prefs.edit().putString("accent_color_hex", value).apply()
 
     fun getCompanyLogoUri(): String? = prefs.getString("company_logo_uri", null)
-    fun setCompanyLogoUri(value: String?) = prefs.edit().putString("company_logo_uri", value).apply()
+    fun setCompanyLogoUri(value: String?) {
+        val editor = prefs.edit().putString("company_logo_uri", value)
+        if (value != null) editor.putBoolean("company_logo_cleared", false)
+        editor.apply()
+    }
+
+    fun isCompanyLogoCleared(): Boolean = prefs.getBoolean("company_logo_cleared", false)
+    fun setCompanyLogoCleared(value: Boolean) =
+        prefs.edit().putBoolean("company_logo_cleared", value).apply()
 
     fun getSignatureUri(): String? = prefs.getString("signature_uri", null)
-    fun setSignatureUri(value: String?) = prefs.edit().putString("signature_uri", value).apply()
+    fun setSignatureUri(value: String?) {
+        val editor = prefs.edit().putString("signature_uri", value)
+        if (value != null) editor.putBoolean("signature_cleared", false)
+        editor.apply()
+    }
+
+    fun isSignatureCleared(): Boolean = prefs.getBoolean("signature_cleared", false)
+    fun setSignatureCleared(value: Boolean) =
+        prefs.edit().putBoolean("signature_cleared", value).apply()
 
     fun getOilChangeInterval(): Int = prefs.getInt("oil_change_interval", 3000)
     fun setOilChangeInterval(value: Int) = prefs.edit().putInt("oil_change_interval", value).apply()
+
+    fun getSettingsLastUpdated(): Long = prefs.getLong("settings_last_updated", 0L)
+    fun setSettingsLastUpdated(value: Long) = prefs.edit().putLong("settings_last_updated", value).apply()
 
     fun getLastExportAt(): Long = prefs.getLong("last_export_at", 0L)
     fun setLastExportAt(value: Long) = prefs.edit().putLong("last_export_at", value).apply()
@@ -131,6 +150,8 @@ class SettingsRepository(context: Context) {
         prefs.edit()
             .remove("company_logo_uri")
             .remove("signature_uri")
+            .remove("company_logo_cleared")
+            .remove("signature_cleared")
             .apply()
     }
 

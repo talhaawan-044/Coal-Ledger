@@ -2,7 +2,7 @@ package com.example.awancoalledger.data
 
 import android.util.Log
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -23,6 +23,33 @@ import com.example.awancoalledger.ui.screens.savedPlaceSyncId
 import com.example.awancoalledger.ui.screens.savedRouteSyncId
 import com.example.awancoalledger.ui.screens.tripLibraryStore
 import androidx.room.withTransaction
+
+internal fun shouldApplyRemoteSettings(
+    remoteLastUpdated: Long,
+    localLastUpdated: Long,
+    force: Boolean
+): Boolean {
+    if (force) return true
+    if (remoteLastUpdated > 0L && localLastUpdated > 0L && remoteLastUpdated < localLastUpdated) {
+        return false
+    }
+    return true
+}
+
+internal fun normalizePositiveTimestamp(value: Long?): Long? = value?.takeIf { it > 0L }
+
+internal fun normalizeOutboundKm(outboundKm: Double?, tripKm: Double, isRoundTrip: Boolean?): Double? =
+    outboundKm?.takeIf { isRoundTrip == true && it.isFinite() && it > 0.0 && it < tripKm }
+
+internal fun isValidHexColor(hex: String): Boolean =
+    hex.matches(Regex("^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"))
+
+private val ALLOWED_DOCK_ITEMS = setOf("parties", "expenses", "inventory", "notes", "vehicle_tracker")
+
+internal fun normalizeDockItems(raw: Any?): List<String>? {
+    val list = (raw as? List<*>) ?: return null
+    return list.mapNotNull { it as? String }.filter { it in ALLOWED_DOCK_ITEMS }.distinct()
+}
 
 @OptIn(ExperimentalStdlibApi::class)
 class SyncManager(
@@ -65,23 +92,62 @@ class SyncManager(
 
     // ── Explicit parent-first cloud pull (read-only on Firestore) ─────────────
 
-    suspend fun pullAllFromCloud(): Result<Unit> {
+    suspend fun pullAllFromCloud(replaceLocal: Boolean = false): Result<Unit> {
         val userId = firebaseManager.getUserId()
             ?: return Result.failure(IllegalStateException("Not signed in"))
 
         return try {
-            // 1. Fetch parent collections first so foreign keys resolve deterministically
             val parentCollections = listOf(
                 "parties", "stocks", "folders", "reminder_lists", "vehicles"
             )
+            val childCollections = listOf(
+                "ledger_entries", "payments", "expenses", "stock_entries",
+                "notes", "reminders", "fuel_entries", "maintenance_entries", "settings"
+            )
+            val libraryCollections = listOf(SAVED_PLACES_COLLECTION, SAVED_ROUTES_COLLECTION)
+
+            // Download every collection first so a failed network read never clears local data.
+            val fetchedParents = mutableMapOf<String, List<Pair<String, Map<String, Any>>>>()
             for (name in parentCollections) {
                 val snapshot = firestore.collection("users").document(userId)
                     .collection(name).get().await()
-                syncMutex.withLock {
-                    database.withTransaction {
-                        snapshot.documents.forEach { doc ->
-                            val data = doc.data ?: return@forEach
-                            val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: doc.id
+                fetchedParents[name] = snapshot.documents.mapNotNull { doc ->
+                    val data = doc.data ?: return@mapNotNull null
+                    val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: doc.id
+                    syncId to data
+                }
+            }
+
+            val fetchedChildren = mutableMapOf<String, List<Pair<String, Map<String, Any>>>>()
+            for (name in childCollections) {
+                val snapshot = firestore.collection("users").document(userId)
+                    .collection(name).get().await()
+                fetchedChildren[name] = snapshot.documents.mapNotNull { doc ->
+                    val data = doc.data ?: return@mapNotNull null
+                    val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: doc.id
+                    syncId to data
+                }
+            }
+
+            val fetchedLibrary = mutableMapOf<String, List<Pair<String, Map<String, Any>>>>()
+            for (collection in libraryCollections) {
+                val snapshot = firestore.collection("users").document(userId)
+                    .collection(collection).get().await()
+                fetchedLibrary[collection] = snapshot.documents.mapNotNull { doc ->
+                    val data = doc.data ?: return@mapNotNull null
+                    val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: doc.id
+                    syncId to data
+                }
+            }
+
+            // Apply all downloaded Room rows atomically (parents before children).
+            syncMutex.withLock {
+                database.withTransaction {
+                    if (replaceLocal) {
+                        dao.clearAllData()
+                    }
+                    for (name in parentCollections) {
+                        fetchedParents[name].orEmpty().forEach { (syncId, data) ->
                             val lastUpdated = data.longOrZero("lastUpdated")
                             when (name) {
                                 "parties" -> upsertPartyFromFirestore(syncId, data, lastUpdated)
@@ -92,22 +158,34 @@ class SyncManager(
                             }
                         }
                     }
-                }
-            }
 
-            // 2. Fetch child & standalone collections after all parents exist locally
-            val childCollections = listOf(
-                "ledger_entries", "payments", "expenses", "stock_entries",
-                "notes", "reminders", "fuel_entries", "maintenance_entries", "settings"
-            )
-            for (name in childCollections) {
-                val snapshot = firestore.collection("users").document(userId)
-                    .collection(name).get().await()
-                syncMutex.withLock {
-                    database.withTransaction {
-                        snapshot.documents.forEach { doc ->
-                            val data = doc.data ?: return@forEach
-                            val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: doc.id
+                    for (name in childCollections) {
+                        if (name == "settings") continue
+                        val docs = fetchedChildren[name].orEmpty()
+                        if (name == "reminders") {
+                            // Insert top-level reminders first, then subtasks so parentId resolves deterministically.
+                            val sorted = docs.sortedBy { (_, d) ->
+                                if ((d["parentSyncId"] as? String).isNullOrBlank()) 0 else 1
+                            }
+                            sorted.forEach { (syncId, data) ->
+                                val listSyncId = data["listSyncId"] as? String ?: return@forEach
+                                val list = dao.getReminderListBySyncId(listSyncId) ?: return@forEach
+                                upsertReminderFromFirestore(syncId, list.id, data, data.longOrZero("lastUpdated"))
+                            }
+                            // Second pass links nested subtasks regardless of document ordering (ignoring stale or deleted docs).
+                            docs.forEach { (syncId, data) ->
+                                if (data["isDeleted"] as? Boolean == true) return@forEach
+                                val parentSyncId = (data["parentSyncId"] as? String)?.takeIf { it.isNotBlank() } ?: return@forEach
+                                val child = dao.getReminderBySyncId(syncId) ?: return@forEach
+                                if (data.longOrZero("lastUpdated") < child.lastUpdated) return@forEach
+                                val parentId = dao.getReminderBySyncId(parentSyncId)?.id ?: return@forEach
+                                if (child.parentId != parentId) {
+                                    dao.insertReminder(child.copy(parentId = parentId))
+                                }
+                            }
+                            continue
+                        }
+                        docs.forEach { (syncId, data) ->
                             val lastUpdated = data.longOrZero("lastUpdated")
                             when (name) {
                                 "ledger_entries" -> {
@@ -130,11 +208,6 @@ class SyncManager(
                                     val folderSyncId = (data["folderSyncId"] as? String)?.takeIf { it.isNotBlank() }
                                     val folderId = folderSyncId?.let { dao.getFolderBySyncId(it)?.id }
                                     upsertNoteFromFirestore(syncId, folderId, data, lastUpdated)
-                                }
-                                "reminders" -> {
-                                    val listSyncId = data["listSyncId"] as? String ?: return@forEach
-                                    val list = dao.getReminderListBySyncId(listSyncId) ?: return@forEach
-                                    upsertReminderFromFirestore(syncId, list.id, data, lastUpdated)
                                 }
                                 "fuel_entries" -> {
                                     val vehicleSyncId = data["vehicleSyncId"] as? String ?: ""
@@ -160,22 +233,21 @@ class SyncManager(
                                         upsertMaintenanceEntryFromFirestore(syncId, vehicleId, data, local?.id ?: 0, lastUpdated)
                                     }
                                 }
-                                "settings" -> applySettingsFromFirestore(data)
                             }
                         }
                     }
                 }
-            }
 
-            // 3. Pull account-scoped saved places & offline routes into TripLibraryStore
-            val libraryStore = tripLibraryStore(context, userId)
-            for (collection in listOf(SAVED_PLACES_COLLECTION, SAVED_ROUTES_COLLECTION)) {
-                val snapshot = firestore.collection("users").document(userId)
-                    .collection(collection).get().await()
-                syncMutex.withLock {
-                    snapshot.documents.forEach { doc ->
-                        val data = doc.data ?: return@forEach
-                        val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: doc.id
+                if (replaceLocal) {
+                    clearLocalBrandImages()
+                }
+                fetchedChildren["settings"].orEmpty().forEach { (_, data) ->
+                    applySettingsFromFirestore(data, force = replaceLocal)
+                }
+
+                val libraryStore = tripLibraryStore(context, userId)
+                for (collection in libraryCollections) {
+                    fetchedLibrary[collection].orEmpty().forEach { (syncId, data) ->
                         val lastUpdated = data.longOrZero("lastUpdated")
                         libraryStore.applyRemote { lib ->
                             if (collection == SAVED_PLACES_COLLECTION) {
@@ -188,10 +260,18 @@ class SyncManager(
                 }
             }
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("SyncManager", "pullAllFromCloud failed", e)
             Result.failure(e)
         }
+    }
+
+    private fun clearLocalBrandImages() {
+        runCatching { java.io.File(context.filesDir, "company_logo.png").takeIf { it.exists() }?.delete() }
+        runCatching { java.io.File(context.filesDir, "signature.png").takeIf { it.exists() }?.delete() }
+        settingsRepository.clearImageUris()
     }
 
     // ── Real-time Firestore listeners (download direction) ─────────────────────
@@ -208,7 +288,7 @@ class SyncManager(
                 changes.forEach { change ->
                     val data = change.document.data
                     val type = change.type
-                    val syncId = data["syncId"] as? String ?: return@forEach
+                    val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: change.document.id
 
                     if (type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
                         dao.getPartyBySyncId(syncId)?.let { dao.hardDeleteParty(it) }
@@ -231,7 +311,7 @@ class SyncManager(
                 changes.forEach { change ->
                     val data = change.document.data
                     val type = change.type
-                    val syncId = data["syncId"] as? String ?: return@forEach
+                    val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: change.document.id
 
                     if (type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
                         dao.getEntryBySyncId(syncId)?.let { dao.hardDeleteEntry(it) }
@@ -259,7 +339,7 @@ class SyncManager(
                 changes.forEach { change ->
                     val data = change.document.data
                     val type = change.type
-                    val syncId = data["syncId"] as? String ?: return@forEach
+                    val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: change.document.id
 
                     if (type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
                         dao.getPaymentBySyncId(syncId)?.let { dao.hardDeletePayment(it) }
@@ -283,7 +363,7 @@ class SyncManager(
                 changes.forEach { change ->
                     val data = change.document.data
                     val type = change.type
-                    val syncId = data["syncId"] as? String ?: return@forEach
+                    val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: change.document.id
 
                     if (type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
                         dao.getExpenseBySyncId(syncId)?.let { dao.hardDeleteExpense(it) }
@@ -301,7 +381,7 @@ class SyncManager(
                 changes.forEach { change ->
                     val data = change.document.data
                     val type = change.type
-                    val syncId = data["syncId"] as? String ?: return@forEach
+                    val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: change.document.id
 
                     if (type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
                         dao.getStockBySyncId(syncId)?.let { dao.hardDeleteStock(it) }
@@ -323,7 +403,7 @@ class SyncManager(
                 changes.forEach { change ->
                     val data = change.document.data
                     val type = change.type
-                    val syncId = data["syncId"] as? String ?: return@forEach
+                    val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: change.document.id
 
                     if (type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
                         dao.getStockEntryBySyncId(syncId)?.let { dao.hardDeleteStockEntry(it) }
@@ -347,7 +427,7 @@ class SyncManager(
                 changes.forEach { change ->
                     val data = change.document.data
                     val type = change.type
-                    val syncId = data["syncId"] as? String ?: return@forEach
+                    val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: change.document.id
 
                     if (type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
                         dao.getFolderBySyncId(syncId)?.let { dao.hardDeleteFolder(it) }
@@ -375,7 +455,7 @@ class SyncManager(
                 changes.forEach { change ->
                     val data = change.document.data
                     val type = change.type
-                    val syncId = data["syncId"] as? String ?: return@forEach
+                    val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: change.document.id
 
                     if (type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
                         dao.getNoteBySyncId(syncId)?.let { dao.hardDeleteNote(it) }
@@ -410,7 +490,7 @@ class SyncManager(
                 changes.forEach { change ->
                     val data = change.document.data
                     val type = change.type
-                    val syncId = data["syncId"] as? String ?: return@forEach
+                    val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: change.document.id
 
                     if (type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
                         dao.getReminderListBySyncId(syncId)?.let { dao.hardDeleteReminderList(it) }
@@ -436,7 +516,7 @@ class SyncManager(
                 changes.forEach { change ->
                     val data = change.document.data
                     val type = change.type
-                    val syncId = data["syncId"] as? String ?: return@forEach
+                    val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: change.document.id
 
                     if (type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
                         dao.getReminderBySyncId(syncId)?.let { dao.hardDeleteReminder(it) }
@@ -509,7 +589,7 @@ class SyncManager(
                 changes.forEach { change ->
                     val data = change.document.data
                     val type = change.type
-                    val syncId = data["syncId"] as? String ?: return@forEach
+                    val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: change.document.id
 
                     if (type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
                         dao.getVehicleBySyncId(syncId)?.let { dao.hardDeleteVehicle(it) }
@@ -536,7 +616,7 @@ class SyncManager(
                 changes.forEach { change ->
                     val data = change.document.data
                     val type = change.type
-                    val syncId = data["syncId"] as? String ?: return@forEach
+                    val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: change.document.id
 
                     if (type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
                         dao.getFuelEntryBySyncId(syncId)?.let { dao.hardDeleteFuelEntry(it) }
@@ -574,7 +654,7 @@ class SyncManager(
                 changes.forEach { change ->
                     val data = change.document.data
                     val type = change.type
-                    val syncId = data["syncId"] as? String ?: return@forEach
+                    val syncId = (data["syncId"] as? String)?.takeIf { it.isNotBlank() } ?: change.document.id
 
                     if (type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
                         dao.getMaintenanceEntryBySyncId(syncId)?.let { dao.hardDeleteMaintenanceEntry(it) }
@@ -698,7 +778,7 @@ class SyncManager(
         if (local == null || lastUpdated > local.lastUpdated) {
             val stock = stockFromFirestore(syncId, data, local?.id ?: 0, lastUpdated) ?: return local?.id
             val insertedId = dao.insertStock(stock)
-            return local?.id ?: insertedId.toInt()
+            return local?.id ?: insertedId.takeIf { it > 0L }?.toInt() ?: dao.getStockBySyncId(syncId)?.id
         }
         return local.id
     }
@@ -749,7 +829,7 @@ class SyncManager(
                 lastUpdated = lastUpdated,
                 isDeleted = data["isDeleted"] as? Boolean ?: false
             ))
-            return local?.id ?: insertedId.toInt()
+            return local?.id ?: insertedId.takeIf { it > 0L }?.toInt() ?: dao.getFolderBySyncId(syncId)?.id
         }
         return local.id
     }
@@ -789,7 +869,7 @@ class SyncManager(
                 lastUpdated = lastUpdated,
                 isDeleted = data["isDeleted"] as? Boolean ?: false
             ))
-            return local?.id ?: insertedId.toInt()
+            return local?.id ?: insertedId.takeIf { it > 0L }?.toInt() ?: dao.getReminderListBySyncId(syncId)?.id
         }
         return local.id
     }
@@ -797,29 +877,59 @@ class SyncManager(
     private suspend fun upsertReminderFromFirestore(syncId: String, listId: Int, data: Map<String, Any>, lastUpdated: Long) {
         val local = dao.getReminderBySyncId(syncId)
         if (local != null && lastUpdated <= local.lastUpdated) return
+        val parentSyncId = (data["parentSyncId"] as? String)?.takeIf { it.isNotBlank() }
+        val resolvedParentId = if (parentSyncId != null) dao.getReminderBySyncId(parentSyncId)?.id else null
+        val partySyncId = (data["partySyncId"] as? String)?.takeIf { it.isNotBlank() }
+        val resolvedPartyId = if (partySyncId != null) dao.getPartyBySyncId(partySyncId)?.id else null
         dao.insertReminder(Reminder(
             id = local?.id ?: 0,
             title = data["title"] as? String ?: "",
             note = data["note"] as? String,
             url = data["url"] as? String,
             listId = listId,
-            dueDate = (data["dueDate"] as? Number)?.toLong(),
+            parentId = resolvedParentId,
+            dueDate = normalizePositiveTimestamp((data["dueDate"] as? Number)?.toLong()),
+            remindTime = normalizePositiveTimestamp((data["remindTime"] as? Number)?.toLong()),
             isCompleted = data["isCompleted"] as? Boolean ?: false,
             isFlagged = data["isFlagged"] as? Boolean ?: false,
             priority = runCatching { ReminderPriority.valueOf(data["priority"] as? String ?: "NONE") }.getOrDefault(ReminderPriority.NONE),
             category = runCatching { ReminderCategory.valueOf(data["category"] as? String ?: "GENERAL") }.getOrDefault(ReminderCategory.GENERAL),
+            recurrence = runCatching { ReminderRecurrence.valueOf(data["recurrence"] as? String ?: "NONE") }.getOrDefault(ReminderRecurrence.NONE),
+            partyId = resolvedPartyId,
+            dateCreated = normalizePositiveTimestamp(data.longOrZero("dateCreated")) ?: lastUpdated,
             syncId = syncId,
             lastUpdated = lastUpdated,
             isDeleted = data["isDeleted"] as? Boolean ?: false
         ))
     }
 
-    private fun applySettingsFromFirestore(data: Map<String, Any>) {
+    private fun applySettingsFromFirestore(data: Map<String, Any>, force: Boolean = false) {
+        val remoteLastUpdated = data.longOrZero("lastUpdated")
+        val localLastUpdated = settingsRepository.getSettingsLastUpdated()
+        if (!shouldApplyRemoteSettings(remoteLastUpdated, localLastUpdated, force)) return
+
         (data["bizName"] as? String)?.let { if (it != settingsRepository.getBusinessName()) settingsRepository.setBusinessName(it) }
         (data["ownerName"] as? String)?.let { if (it != settingsRepository.getOwnerName()) settingsRepository.setOwnerName(it) }
         (data["bizPhone"] as? String)?.let { if (it != settingsRepository.getBusinessPhone()) settingsRepository.setBusinessPhone(it) }
         (data["bizAddress"] as? String)?.let { if (it != settingsRepository.getBusinessAddress()) settingsRepository.setBusinessAddress(it) }
-        (data["darkMode"] as? Boolean)?.let { if (it != settingsRepository.isDarkMode()) settingsRepository.setDarkMode(it) }
+        (data["defaultCountryCode"] as? String)?.takeIf { it.isNotBlank() }?.let {
+            if (it != settingsRepository.getDefaultCountryCode()) settingsRepository.setDefaultCountryCode(it)
+        }
+        val remoteThemeMode = data["themeMode"] as? String
+        if (remoteThemeMode == SettingsRepository.THEME_SYSTEM ||
+            remoteThemeMode == SettingsRepository.THEME_LIGHT ||
+            remoteThemeMode == SettingsRepository.THEME_DARK
+        ) {
+            if (remoteThemeMode != settingsRepository.getThemeMode()) settingsRepository.setThemeMode(remoteThemeMode)
+        } else {
+            (data["darkMode"] as? Boolean)?.let { if (it != settingsRepository.isDarkMode()) settingsRepository.setDarkMode(it) }
+        }
+        (data["accentColorHex"] as? String)?.takeIf(::isValidHexColor)?.let {
+            if (it != settingsRepository.getAccentColorHex()) settingsRepository.setAccentColorHex(it)
+        }
+        normalizeDockItems(data["dockItems"])?.let { remoteDock ->
+            if (remoteDock != settingsRepository.getDockItems()) settingsRepository.setDockItems(remoteDock)
+        }
         (data["appLock"] as? Boolean)?.let { if (it != settingsRepository.isAppLockEnabled()) settingsRepository.setAppLockEnabled(it) }
         (data["biometrics"] as? Boolean)?.let { if (it != settingsRepository.isBiometricsEnabled()) settingsRepository.setBiometricsEnabled(it) }
         (data["appPin"] as? String)?.let { if (it != settingsRepository.getAppPin()) settingsRepository.setAppPin(it) }
@@ -828,7 +938,9 @@ class SyncManager(
                 val restoredUri = DataExchangeUtils.base64ToFile(context, b64, "company_logo.png")
                 restoredUri?.let { settingsRepository.setCompanyLogoUri(it.toString() + "?ts=${System.currentTimeMillis()}") }
             } else {
+                runCatching { java.io.File(context.filesDir, "company_logo.png").takeIf { it.exists() }?.delete() }
                 settingsRepository.setCompanyLogoUri(null)
+                settingsRepository.setCompanyLogoCleared(true)
             }
         }
         (data["signatureBase64"] as? String)?.let { b64 ->
@@ -836,11 +948,16 @@ class SyncManager(
                 val restoredUri = DataExchangeUtils.base64ToFile(context, b64, "signature.png")
                 restoredUri?.let { settingsRepository.setSignatureUri(it.toString() + "?ts=${System.currentTimeMillis()}") }
             } else {
+                runCatching { java.io.File(context.filesDir, "signature.png").takeIf { it.exists() }?.delete() }
                 settingsRepository.setSignatureUri(null)
+                settingsRepository.setSignatureCleared(true)
             }
         }
         (data["oilChangeInterval"] as? Number)?.toInt()?.let {
             if (it != settingsRepository.getOilChangeInterval()) settingsRepository.setOilChangeInterval(it)
+        }
+        if (remoteLastUpdated > 0L) {
+            settingsRepository.setSettingsLastUpdated(if (force) remoteLastUpdated else maxOf(localLastUpdated, remoteLastUpdated))
         }
     }
 
@@ -895,7 +1012,7 @@ class SyncManager(
                     tripMotorway = data["tripMotorway"] as? Boolean,
                     tripAvoidMotorways = data["tripAvoidMotorways"] as? Boolean,
                     tripCosts = TripCosts.decode(data["tripCosts"] as? String),
-                    tripOutboundKm = (data["tripOutboundKm"] as? Number)?.toDouble()?.takeIf { isRoundTrip == true && it > 0 && it < km },
+                    tripOutboundKm = normalizeOutboundKm((data["tripOutboundKm"] as? Number)?.toDouble(), km, isRoundTrip),
                     tripOdometerLinked = data["tripOdometerLinked"] as? Boolean,
                     tripOdometerEstimated = data["tripOdometerEstimated"] as? Boolean
                 ) else null,
@@ -1278,41 +1395,27 @@ class SyncManager(
         allExpenses.forEach { uploadExpenseInternal(userId, it) }
 
         val allStocks = dao.getAllStocksList()
-        allStocks.forEach { stock ->
-            uploadEntity(userId, "stocks", stock.syncId, mapOf<String, Any>("schemaVersion" to 1, "isDeleted" to stock.isDeleted, 
-                "mineName" to stock.mineName, "totalWeight" to stock.totalWeight,
-                "peakWeight" to stock.peakWeight, "lastWarehouse" to (stock.lastWarehouse ?: ""),
-                "updatedAt" to stock.updatedAt, "syncId" to stock.syncId, "lastUpdated" to stock.lastUpdated
-            ))
-        }
+        allStocks.forEach { enqueueSyncWorker(userId, "stocks", it.syncId) }
 
         val allFolders = dao.getAllFoldersList()
-        allFolders.forEach { uploadFolderInternal(userId, it) }
+        allFolders.forEach { enqueueSyncWorker(userId, "folders", it.syncId) }
 
         val allNotes = dao.getAllNotesList()
-        allNotes.forEach { note ->
-            val folderSyncId = if (note.folderId != null) allFolders.find { it.id == note.folderId }?.syncId else null
-            uploadNoteInternal(userId, note, folderSyncId)
-        }
+        allNotes.forEach { enqueueSyncWorker(userId, "notes", it.syncId) }
 
         val allLists = dao.getAllReminderListsList()
-        allLists.forEach { list ->
-            uploadEntity(userId, "reminder_lists", list.syncId, mapOf<String, Any>("schemaVersion" to 1, "isDeleted" to list.isDeleted, 
-                "name" to list.name, "color" to list.color, "iconName" to list.iconName,
-                "order" to list.order, "isDefault" to list.isDefault,
-                "syncId" to list.syncId, "lastUpdated" to list.lastUpdated
-            ))
-        }
+        allLists.forEach { enqueueSyncWorker(userId, "reminder_lists", it.syncId) }
 
         val allReminders = dao.getAllRemindersList()
         allReminders.forEach { reminder ->
-            val listSyncId = allLists.find { it.id == reminder.listId }?.syncId ?: return@forEach
-            uploadReminderInternal(userId, reminder, listSyncId)
+            if (allLists.any { it.id == reminder.listId }) {
+                enqueueSyncWorker(userId, "reminders", reminder.syncId)
+            }
         }
 
         try {
             val allVehicles = dao.getAllVehiclesList()
-            allVehicles.forEach { uploadVehicleInternal(userId, it) }
+            allVehicles.forEach { enqueueSyncWorker(userId, "vehicles", it.syncId) }
 
             val allFuel = dao.getAllFuelEntriesList()
             allFuel.forEach { uploadFuelEntryInternal(userId, it) }
@@ -1320,7 +1423,7 @@ class SyncManager(
             val allMaintenance = dao.getAllMaintenanceEntriesList()
             allMaintenance.forEach { uploadMaintenanceEntryInternal(userId, it) }
 
-            uploadSettingsInternal(userId)
+            enqueueSyncWorker(userId, "settings", "business_profile")
 
             val tripLibrary = tripLibraryStore(context, userId).access()
             val placeIds = tripLibrary.places.map(::savedPlaceSyncId) + tripLibrary.deletedPlaces.orEmpty().keys
@@ -1357,7 +1460,7 @@ class SyncManager(
 
     suspend fun uploadParty(party: Party) {
         val userId = firebaseManager.getUserId() ?: return
-        uploadPartyInternal(userId, party)
+        enqueueSyncWorker(userId, "parties", party.syncId)
     }
 
     suspend fun uploadEntry(entry: LedgerEntry) {
@@ -1379,47 +1482,36 @@ class SyncManager(
 
     suspend fun uploadNote(note: Note) {
         val userId = firebaseManager.getUserId() ?: return
-        val folderSyncId = if (note.folderId != null) dao.getAllFoldersList().find { it.id == note.folderId }?.syncId else null
-        uploadNoteInternal(userId, note, folderSyncId)
+        enqueueSyncWorker(userId, "notes", note.syncId)
     }
 
     suspend fun uploadFolder(folder: Folder) {
         val userId = firebaseManager.getUserId() ?: return
-        uploadFolderInternal(userId, folder)
+        enqueueSyncWorker(userId, "folders", folder.syncId)
     }
 
     suspend fun uploadReminderList(list: ReminderList) {
         val userId = firebaseManager.getUserId() ?: return
-        uploadEntity(userId, "reminder_lists", list.syncId, mapOf<String, Any>("schemaVersion" to 1, "isDeleted" to list.isDeleted, 
-            "name" to list.name, "color" to list.color, "iconName" to list.iconName,
-            "order" to list.order, "isDefault" to list.isDefault,
-            "syncId" to list.syncId, "lastUpdated" to list.lastUpdated
-        ))
+        enqueueSyncWorker(userId, "reminder_lists", list.syncId)
     }
 
     suspend fun uploadStock(stock: Stock) {
         val userId = firebaseManager.getUserId() ?: return
-        uploadEntity(userId, "stocks", stock.syncId, mapOf<String, Any>("schemaVersion" to 1, "isDeleted" to stock.isDeleted, 
-            "mineName" to stock.mineName, "totalWeight" to stock.totalWeight,
-            "peakWeight" to stock.peakWeight, "lastWarehouse" to (stock.lastWarehouse ?: ""),
-            "updatedAt" to stock.updatedAt, "syncId" to stock.syncId, "lastUpdated" to stock.lastUpdated
-        ))
+        if (isInvalidDouble(stock.totalWeight, "Stock") || isInvalidDouble(stock.peakWeight, "Stock")) return
+        enqueueSyncWorker(userId, "stocks", stock.syncId)
     }
 
     suspend fun uploadStockEntry(entry: StockEntry) {
         val userId = firebaseManager.getUserId() ?: return
-        val stock = dao.getStockById(entry.stockId) ?: return
-        uploadEntity(userId, "stock_entries", entry.syncId, mapOf<String, Any>("schemaVersion" to 1, "isDeleted" to entry.isDeleted, 
-            "stockSyncId" to stock.syncId, "weight" to entry.weight,
-            "warehouse" to entry.warehouse, "date" to entry.date,
-            "note" to (entry.note ?: ""), "syncId" to entry.syncId, "lastUpdated" to entry.lastUpdated
-        ))
+        if (isInvalidDouble(entry.weight, "Stock Entry")) return
+        if (dao.getStockById(entry.stockId) == null) return
+        enqueueSyncWorker(userId, "stock_entries", entry.syncId)
     }
 
     suspend fun uploadReminder(reminder: Reminder) {
         val userId = firebaseManager.getUserId() ?: return
-        val listSyncId = dao.getAllReminderListsList().find { it.id == reminder.listId }?.syncId ?: return
-        uploadReminderInternal(userId, reminder, listSyncId)
+        if (dao.getAllReminderListsList().none { it.id == reminder.listId }) return
+        enqueueSyncWorker(userId, "reminders", reminder.syncId)
     }
 
     suspend fun uploadFuelEntry(entry: FuelEntry) {
@@ -1434,175 +1526,54 @@ class SyncManager(
 
     suspend fun uploadVehicle(vehicle: Vehicle) {
         val userId = firebaseManager.getUserId() ?: return
-        uploadVehicleInternal(userId, vehicle)
+        if (isInvalidDouble(vehicle.currentMileage, "Vehicle")) return
+        enqueueSyncWorker(userId, "vehicles", vehicle.syncId)
     }
 
     suspend fun uploadSettings() {
         val userId = firebaseManager.getUserId() ?: return
-        uploadSettingsInternal(userId)
+        enqueueSyncWorker(userId, "settings", "business_profile")
     }
 
-    // ── Private upload internals ───────────────────────────────────────────────
+    // ── Private upload validation helpers (SyncWorker builds the Firestore payload) ──
 
-    private suspend fun uploadSettingsInternal(userId: String) {
-        val logoUri = settingsRepository.getCompanyLogoUri()
-        val signatureUri = settingsRepository.getSignatureUri()
-        
-        val data = mutableMapOf<String, Any>(
-            "bizName" to settingsRepository.getBusinessName(),
-            "ownerName" to settingsRepository.getOwnerName(),
-            "bizPhone" to settingsRepository.getBusinessPhone(),
-            "bizAddress" to settingsRepository.getBusinessAddress(),
-            "darkMode" to settingsRepository.isDarkMode(),
-            "appLock" to settingsRepository.isAppLockEnabled(),
-            "biometrics" to settingsRepository.isBiometricsEnabled(),
-            "appPin" to settingsRepository.getAppPin(),
-            "oilChangeInterval" to settingsRepository.getOilChangeInterval(),
-            "lastUpdated" to System.currentTimeMillis()
-        )
-
-        // Only include logoUri if it's a remote URL or explicitly cleared (null)
-        // If it's a local file path, we omit it so that Firestore merge() preserves the existing cloud URL
-        if (logoUri == null) {
-            data["logoUri"] = ""
-        } else if (logoUri.startsWith("http")) {
-            data["logoUri"] = logoUri
-        }
-
-        if (signatureUri == null) {
-            data["signatureUri"] = ""
-        } else if (signatureUri.startsWith("http")) {
-            data["signatureUri"] = signatureUri
-        }
-
-        uploadEntity(userId, "settings", "business_profile", data)
+    private fun uploadPartyInternal(userId: String, party: Party) {
+        enqueueSyncWorker(userId, "parties", party.syncId)
     }
 
-    private suspend fun uploadPartyInternal(userId: String, party: Party) {
-        uploadEntity(userId, "parties", party.syncId, mapOf<String, Any>("schemaVersion" to 1, "isDeleted" to party.isDeleted, 
-            "name" to party.name, "phone" to party.phone, "address" to party.address,
-            "type" to party.type.name, "syncId" to party.syncId, "lastUpdated" to party.lastUpdated
-        ))
-    }
-
-    private suspend fun uploadEntryInternal(userId: String, entry: LedgerEntry, party: Party) {
+    private fun uploadEntryInternal(userId: String, entry: LedgerEntry, party: Party) {
         val weight = entry.weight ?: 0.0
         val rate = entry.rate ?: 0.0
         val fare = entry.fare ?: 0.0
         val advPayment = entry.advPayment ?: 0.0
         if (isInvalidDouble(weight, "Ledger Entry") || isInvalidDouble(rate, "Ledger Entry") || isInvalidDouble(fare, "Ledger Entry") || isInvalidDouble(advPayment, "Ledger Entry")) {
-            Log.e("SyncManager", "Refusing to upload corrupted entry: ${entry.syncId}")
+            Log.e("SyncManager", "Refusing to upload corrupted entry: ${entry.syncId} for party ${party.syncId}")
             return
         }
-        uploadEntity(userId, "ledger_entries", entry.syncId, mapOf<String, Any>("schemaVersion" to 1, "isDeleted" to entry.isDeleted, 
-            "partySyncId" to party.syncId, "date" to entry.date,
-            "truckNumber" to (entry.truckNumber ?: ""), "mine" to (entry.mine ?: ""),
-            "warehouse" to (entry.warehouse ?: ""), "weight" to weight, "rate" to rate,
-            "fare" to fare, "advPayment" to advPayment,
-            "syncId" to entry.syncId, "lastUpdated" to entry.lastUpdated
-        ))
+        enqueueSyncWorker(userId, "ledger_entries", entry.syncId)
     }
 
-    private suspend fun uploadPaymentInternal(userId: String, payment: Payment, party: Party) {
+    private fun uploadPaymentInternal(userId: String, payment: Payment, party: Party) {
         if (isInvalidDouble(payment.amount, "Payment")) {
-            Log.e("SyncManager", "Refusing to upload corrupted payment: ${payment.syncId}")
+            Log.e("SyncManager", "Refusing to upload corrupted payment: ${payment.syncId} for party ${party.syncId}")
             return
         }
-        uploadEntity(userId, "payments", payment.syncId, mapOf<String, Any>("schemaVersion" to 1, "isDeleted" to payment.isDeleted, 
-            "partySyncId" to party.syncId, "date" to payment.date, "amount" to payment.amount,
-            "type" to payment.type.name, "note" to (payment.note ?: ""),
-            "syncId" to payment.syncId, "lastUpdated" to payment.lastUpdated
-        ))
+        enqueueSyncWorker(userId, "payments", payment.syncId)
     }
 
-    private suspend fun uploadExpenseInternal(userId: String, expense: Expense) {
+    private fun uploadExpenseInternal(userId: String, expense: Expense) {
         if (isInvalidDouble(expense.amount, "Expense")) return
-        uploadEntity(userId, "expenses", expense.syncId, mapOf<String, Any>("schemaVersion" to 1, "isDeleted" to expense.isDeleted, 
-            "amount" to expense.amount, "category" to expense.category.name,
-            "date" to expense.date, "note" to (expense.note ?: ""),
-            "syncId" to expense.syncId, "lastUpdated" to expense.lastUpdated
-        ))
+        enqueueSyncWorker(userId, "expenses", expense.syncId)
     }
 
-    private suspend fun uploadNoteInternal(userId: String, note: Note, folderSyncId: String?) {
-        uploadEntity(userId, "notes", note.syncId, mapOf<String, Any>("schemaVersion" to 1, "isDeleted" to note.isDeleted, 
-            "title" to note.title, "content" to note.content, "date" to note.date,
-            "isPinned" to note.isPinned, "folderSyncId" to (folderSyncId ?: ""),
-            "color" to (note.color ?: -1), "textColor" to (note.textColor ?: -1),
-            "isLocked" to note.isLocked, "fontSize" to (note.fontSize ?: -1f),
-            "bgImageId" to (note.bgImageId ?: -1),
-            "syncId" to note.syncId, "lastUpdated" to note.lastUpdated
-        ))
-    }
-
-    private suspend fun uploadFolderInternal(userId: String, folder: Folder) {
-        uploadEntity(userId, "folders", folder.syncId, mapOf<String, Any>("schemaVersion" to 1, "isDeleted" to folder.isDeleted, 
-            "name" to folder.name, "dateCreated" to folder.dateCreated,
-            "syncId" to folder.syncId, "lastUpdated" to folder.lastUpdated
-        ))
-    }
-
-    private suspend fun uploadReminderInternal(userId: String, reminder: Reminder, listSyncId: String) {
-        uploadEntity(userId, "reminders", reminder.syncId, mapOf<String, Any>("schemaVersion" to 1, "isDeleted" to reminder.isDeleted, 
-            "title" to reminder.title, "note" to (reminder.note ?: ""),
-            "url" to (reminder.url ?: ""), "listSyncId" to listSyncId,
-            "dueDate" to (reminder.dueDate ?: 0L), "isCompleted" to reminder.isCompleted,
-            "isFlagged" to reminder.isFlagged, "priority" to reminder.priority.name,
-            "category" to reminder.category.name,
-            "syncId" to reminder.syncId, "lastUpdated" to reminder.lastUpdated
-        ))
-    }
-
-    private suspend fun uploadFuelEntryInternal(userId: String, entry: FuelEntry) {
+    private fun uploadFuelEntryInternal(userId: String, entry: FuelEntry) {
         if (isInvalidDouble(entry.mileage, "Fuel Entry") || isInvalidDouble(entry.liters, "Fuel Entry") || isInvalidDouble(entry.amount, "Fuel Entry")) return
-        val vehicleSyncId = dao.getVehicleById(entry.vehicleId)?.syncId ?: ""
-        val data = mutableMapOf<String, Any>(
-            "schemaVersion" to 1, "isDeleted" to entry.isDeleted,
-            "vehicleSyncId" to vehicleSyncId,
-            "mileage" to entry.mileage, "liters" to entry.liters, "amount" to entry.amount,
-            "tripFrom" to entry.trip?.tripFrom.orEmpty(), "tripTo" to entry.trip?.tripTo.orEmpty(),
-            "tripKm" to (entry.trip?.tripKm ?: 0.0),
-            "tripVia" to entry.trip?.tripVia.orEmpty(),
-            "isFullTank" to entry.countsAsFullTank(),
-            "date" to entry.date, "syncId" to entry.syncId, "lastUpdated" to entry.lastUpdated
-        )
-        entry.note?.trim()?.takeIf { it.isNotEmpty() }?.let { data["note"] = it }
-        uploadEntity(userId, "fuel_entries", entry.syncId, data)
+        enqueueSyncWorker(userId, "fuel_entries", entry.syncId)
     }
 
-    private suspend fun uploadMaintenanceEntryInternal(userId: String, entry: MaintenanceEntry) {
+    private fun uploadMaintenanceEntryInternal(userId: String, entry: MaintenanceEntry) {
         if (isInvalidDouble(entry.mileage, "Maintenance") || isInvalidDouble(entry.cost, "Maintenance")) return
-        val vehicleSyncId = dao.getVehicleById(entry.vehicleId)?.syncId ?: ""
-        val data = mutableMapOf<String, Any>(
-            "schemaVersion" to 1, "isDeleted" to entry.isDeleted,
-            "vehicleSyncId" to vehicleSyncId,
-            "mileage" to entry.mileage, "cost" to entry.cost, "description" to entry.description,
-            "type" to entry.type, "date" to entry.date, "syncId" to entry.syncId, "lastUpdated" to entry.lastUpdated
-        )
-        entry.note?.trim()?.takeIf { it.isNotEmpty() }?.let { data["note"] = it }
-        uploadEntity(userId, "maintenance_entries", entry.syncId, data)
-    }
-
-    private suspend fun uploadVehicleInternal(userId: String, vehicle: Vehicle) {
-        val data = mutableMapOf<String, Any>(
-            "schemaVersion" to 1, "isDeleted" to vehicle.isDeleted,
-            "name" to vehicle.name, "plateNumber" to vehicle.plateNumber,
-            "type" to vehicle.type, "currentMileage" to vehicle.currentMileage,
-            "isPrimary" to vehicle.isPrimary,
-            "syncId" to vehicle.syncId, "lastUpdated" to vehicle.lastUpdated
-        )
-        vehicle.oilChangeIntervalKm?.takeIf { it.isFinite() && it > 0 }?.let {
-            data["oilChangeIntervalKm"] = it
-        }
-        vehicle.tokenTaxExpiry?.takeIf { it > 0 }?.let { data["tokenTaxExpiry"] = it }
-        vehicle.fitnessExpiry?.takeIf { it > 0 }?.let { data["fitnessExpiry"] = it }
-        vehicle.routePermitExpiry?.takeIf { it > 0 }?.let { data["routePermitExpiry"] = it }
-        vehicle.insuranceExpiry?.takeIf { it > 0 }?.let { data["insuranceExpiry"] = it }
-        uploadEntity(userId, "vehicles", vehicle.syncId, data)
-    }
-
-    private suspend fun uploadEntity(userId: String, collection: String, syncId: String, data: Map<String, Any>) {
-        enqueueSyncWorker(userId, collection, syncId)
+        enqueueSyncWorker(userId, "maintenance_entries", entry.syncId)
     }
 
     // ── Deletion Helpers ──────────────────────────────────────────────────────

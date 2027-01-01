@@ -1,16 +1,12 @@
 package com.example.awancoalledger.data
 
 import android.content.Context
-import android.net.Uri
-import android.util.Log
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInClient
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.storage.FirebaseStorage
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.tasks.await
@@ -19,7 +15,6 @@ import com.google.firebase.auth.userProfileChangeRequest
 class FirebaseManager {
     private val auth: FirebaseAuth = FirebaseAuth.getInstance()
     val firestore: FirebaseFirestore = FirebaseFirestore.getInstance()
-    private val storage: FirebaseStorage = FirebaseStorage.getInstance()
 
     private val _currentUser = MutableStateFlow<FirebaseUser?>(auth.currentUser)
     val currentUser: StateFlow<FirebaseUser?> = _currentUser
@@ -142,30 +137,4 @@ class FirebaseManager {
     }
 
     fun isAnonymous(): Boolean = auth.currentUser?.isAnonymous == true
-
-    suspend fun uploadFile(uri: Uri, path: String): String? {
-        val userId = getUserId() ?: return null
-        return try {
-            val ref = storage.reference.child("users/$userId/$path")
-            ref.putFile(uri).await()
-            ref.downloadUrl.await().toString()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w("FirebaseManager", "uploadFile failed for $path", e)
-            null
-        }
-    }
-
-    suspend fun deleteFile(path: String) {
-        val userId = getUserId() ?: return
-        try {
-            storage.reference.child("users/$userId/$path").delete().await()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // Ignore failure (file might not exist)
-            Log.w("FirebaseManager", "deleteFile failed for $path", e)
-        }
-    }
 }
