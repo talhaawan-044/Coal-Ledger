@@ -14,6 +14,7 @@ import com.example.awancoalledger.data.Vehicle
 import com.example.awancoalledger.data.countsAsFullTank
 import java.io.File
 import java.io.FileOutputStream
+import java.math.BigDecimal
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -134,6 +135,12 @@ object VehicleExportUtils {
         val fileName = "${safeName}_report_${dateFormat.format(Date())}.csv"
         val file = File(context.cacheDir, fileName)
 
+        file.writeText(buildVehicleCsv(reportLabel, periodLabel, rows))
+        shareReportFile(context, file, "text/csv", "$reportLabel ($periodLabel)")
+    }
+
+    internal fun buildVehicleCsv(reportLabel: String, periodLabel: String, rows: List<VehicleReportRow>): String {
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val sb = StringBuilder()
         sb.appendLine("Report,${csvEscape(reportLabel)},Period,${csvEscape(periodLabel)}")
         sb.appendLine("Date,Vehicle,Plate,Type,Odometer (km),Liters,Full Tank,Amount (Rs.),Trip From,Trip To,Trip Via,Trip Type,Trip Distance (km),Details,Note,Trip fuel,Estimated fuel,Tolls,Driver,Loading and unloading,Other fees,Transport total,Tonnes,Cost per tonne,Freight revenue,Profit,Margin (%)")
@@ -171,13 +178,12 @@ object VehicleExportUtils {
             sb.appendLine(line)
         }
 
-        val totalAmount = rows.sumOf { it.amount }
-        val totalLiters = rows.sumOf { it.liters ?: 0.0 }
+        val totalAmount = rows.sumOf { BigDecimal.valueOf(it.amount) }
+        val totalLiters = rows.sumOf { BigDecimal.valueOf(it.liters ?: 0.0) }
         sb.appendLine()
         sb.appendLine(",,,,Total,${String.format(Locale.US, "%.2f", totalLiters)},,${String.format(Locale.US, "%.2f", totalAmount)},,,,,,," + ",".repeat(12))
 
-        file.writeText(sb.toString())
-        shareReportFile(context, file, "text/csv", "$reportLabel ($periodLabel)")
+        return sb.toString()
     }
 
     fun shareVehiclePdf(
@@ -186,6 +192,13 @@ object VehicleExportUtils {
         periodLabel: String,
         rows: List<VehicleReportRow>
     ) {
+        val file = writeVehiclePdf(context, reportLabel, periodLabel, rows)
+        shareReportFile(context, file, "application/pdf", "$reportLabel ($periodLabel)")
+    }
+
+    internal fun writeVehiclePdf(
+        context: Context, reportLabel: String, periodLabel: String, rows: List<VehicleReportRow>
+    ): File {
         val pdfDocument = PdfDocument()
         val pageWidth = 595
         val pageHeight = 842
@@ -202,10 +215,10 @@ object VehicleExportUtils {
         val colorOrange = 0xFFFF9500.toInt()
         val colorBorder = 0xFFE2E8F0.toInt()
 
-        val totalFuel = rows.filter { it.entryType == "Fuel" }.sumOf { it.amount }
-        val totalMaint = rows.filter { it.entryType != "Fuel" }.sumOf { it.amount }
+        val totalFuel = rows.filter { it.entryType == "Fuel" }.sumOf { BigDecimal.valueOf(it.amount) }
+        val totalMaint = rows.filter { it.entryType != "Fuel" }.sumOf { BigDecimal.valueOf(it.amount) }
         val totalAmount = totalFuel + totalMaint
-        val totalLiters = rows.sumOf { it.liters ?: 0.0 }
+        val totalLiters = rows.sumOf { BigDecimal.valueOf(it.liters ?: 0.0) }
 
         val paint = Paint().apply { isAntiAlias = true }
         var pageNum = 1
@@ -398,7 +411,7 @@ object VehicleExportUtils {
             pdfDocument.close()
         }
 
-        shareReportFile(context, file, "application/pdf", "$reportLabel ($periodLabel)")
+        return file
     }
 
     private fun shareReportFile(context: Context, file: File, mimeType: String, subject: String) {

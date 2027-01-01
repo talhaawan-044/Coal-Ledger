@@ -304,7 +304,8 @@ data class FuelTrip(
     val tripAvoidMotorways: Boolean? = null,
     val tripOdometerEstimated: Boolean? = null,
     val tripCosts: TripCosts? = null,
-    val tripOdometerLinked: Boolean? = null
+    val tripOdometerLinked: Boolean? = null,
+    val tripOutboundKm: Double? = null
 )
 
 @Entity(

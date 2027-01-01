@@ -18,8 +18,12 @@ data class TripCosts(
     val returnKmL: Double? = null,
     val pricePerLiter: Double? = null
 ) {
-    val total get() = money(fuel + (tolls ?: 0.0) + driver + handling + other)
-    val profit get() = revenue?.let { money(it - total) }
+    // Sum decimal inputs before rounding so half-cent ties survive addition.
+    val total get() = listOfNotNull(fuel, tolls, driver, handling, other)
+        .sumOf { BigDecimal.valueOf(it) }.setScale(2, RoundingMode.HALF_UP).toDouble()
+    val profit get() = revenue?.let {
+        BigDecimal.valueOf(it).subtract(BigDecimal.valueOf(total)).setScale(2, RoundingMode.HALF_UP).toDouble()
+    }
     val margin get() = revenue?.takeIf { it > 0 }?.let { (it - total) / it * 100 }
     val costPerTonne get() = tonnes?.takeIf { it > 0 }?.let { total / it }
 
