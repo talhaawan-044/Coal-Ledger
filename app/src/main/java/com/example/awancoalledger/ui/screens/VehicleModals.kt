@@ -843,7 +843,8 @@ fun TypeButton(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LogEntryModal(
+internal fun LogEntryModal(
+        importedRoute: ImportDraft? = null,
         previous: List<FuelEntry>,
         savedTrips: List<SavedTripOption> = emptyList(),
         entry: Any? = null,
@@ -923,6 +924,11 @@ fun LogEntryModal(
     val trip = remember(entry, vehicleType) { TripDraft((entry as? FuelEntry)?.trip, defaultAvoidMotorways = vehicleType == "BIKE") }
     val tripBaseOdometer = remember(entry, previous, currentOdometer) {
         tripOdometerBase(entry as? FuelEntry, previous, currentOdometer)
+    }
+    LaunchedEffect(importedRoute) {
+        if (importedRoute != null) {
+            trip.acceptImport(importedRoute, vehicleType)
+        }
     }
     val tripActive = mode == 0 && trip.enabled
     val odometerLinkedToTrip = odometer.linked && tripActive && tripBaseOdometer > 0

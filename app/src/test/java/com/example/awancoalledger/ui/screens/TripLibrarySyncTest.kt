@@ -10,6 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TripLibrarySyncTest {
+    private fun sampleEndpoints(points: List<GeoPoint>) = encodeShape(listOf(points.first(), points.last()))
     private val deleteSentinel = object {}
     private val start = PlacePoint("Islamabad", "Federal Capital", 33.6844, 73.0479)
     private val end = PlacePoint("Lahore", "Punjab", 31.5204, 74.3587)
@@ -147,7 +148,7 @@ class TripLibrarySyncTest {
         assertEquals(sampleRoute.route.hasTolls, r.route.hasTolls)
         assertEquals(sampleRoute.route.geometry.size, r.route.geometry.size)
 
-        // Oversized geometry is dropped gracefully instead of failing Firestore's 1 MiB limit
+        // Oversized routes retain endpoints and distance on another device.
         val hugeRoute = sampleRoute.copy(
             route = sampleRoute.route.copy(
                 geometry = List(40_000) { i ->
@@ -160,7 +161,18 @@ class TripLibrarySyncTest {
         val hugeId = savedRouteSyncId(hugeRoute)
         val hugeDiff = recordTripLibraryDiff(TripLibrary(), TripLibrary().withRoute(hugeRoute), now = 11_000L)
         val hugePayload = routeToFirestoreMap(hugeDiff.updated, hugeId, deleteSentinel)!!
-        assertEquals(deleteSentinel, hugePayload["shape"])
+        val shape = hugePayload["shape"] as String
+        assertTrue(shape.length in 1..MAX_FIRESTORE_SHAPE_LENGTH)
+        val remote = applyRemoteRouteToLibrary(TripLibrary(), hugeId, hugePayload, 11_000L)!!
+        val synced = remote.routes.single().route
+        assertEquals(hugeRoute.route.oneWayKm, synced.oneWayKm, 0.0)
+        assertTrue(synced.geometry.size in 2 until hugeRoute.route.geometry.size)
+        assertEquals(sampleEndpoints(hugeRoute.route.geometry), sampleEndpoints(synced.geometry))
+        assertEquals(40_000, hugeDiff.updated.routes.single().route.geometry.size)
+        assertNull(applyRemoteRouteToLibrary(hugeDiff.updated, hugeId, hugePayload, 11_000L))
+        val removed = applyRemoteRouteToLibrary(remote, hugeId, mapOf("isDeleted" to true), 12_000L)!!
+        assertTrue(removed.routes.isEmpty())
+        assertNull(applyRemoteRouteToLibrary(removed, hugeId, hugePayload, 11_000L))
 
         // Legacy/partial remote doc without via, shape, duration, motorway, tolls still loads cleanly
         val minimal = mapOf<String, Any>(

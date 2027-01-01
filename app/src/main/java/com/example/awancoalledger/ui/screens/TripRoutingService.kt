@@ -49,7 +49,9 @@ internal data class RouteEstimate(
     val isMotorway: Boolean? = null,
     val isApproximate: Boolean = false,
     val geometry: List<GeoPoint> = emptyList(),
-    val hasTolls: Boolean? = null
+    val hasTolls: Boolean? = null,
+    // When present, duration and geometry cover the whole journey.
+    val returnKm: Double? = null
 )
 
 private val highwayCode = Regex("""\b([MNEL])[- ]?(\d+)\b""", RegexOption.IGNORE_CASE)
@@ -436,23 +438,26 @@ private val cache = object : LinkedHashMap<CacheKey, CachedRoutes>(40, 0.75f, tr
 internal fun allowCarRoutes(profile: String, avoid: Boolean) = profile == "auto" && !avoid
 
 internal suspend fun fetchDrivingEstimates(request: RouteRequest, vehicleType: String): List<RouteEstimate> =
-    withContext(Dispatchers.IO) {
-        val points = listOfNotNull(request.start, request.via, request.end)
+    fetchRoadOptions(listOfNotNull(request.start, request.via, request.end), vehicleType, request.avoidMotorways, request.refresh)
+
+internal suspend fun fetchRoadOptions(
+    points: List<PlacePoint>, vehicleType: String, avoid: Boolean, refresh: Boolean
+): List<RouteEstimate> = withContext(Dispatchers.IO) {
         val profile = routingProfile(vehicleType)
-        val key = CacheKey(points, profile, request.avoidMotorways)
+        val key = CacheKey(points, profile, avoid)
         synchronized(cache) {
-            if (request.refresh) cache.remove(key)
+            if (refresh) cache.remove(key)
             else cache[key]?.let { hit ->
                 if (System.nanoTime() - hit.time < 30L * 60 * 1_000_000_000) return@withContext hit.routes
             }
         }
-        val vehicleRoutes = async { fetchValhallaRoutes(points, profile, request.avoidMotorways) }
-        val carRoutes = if (allowCarRoutes(profile, request.avoidMotorways)) fetchOsrmRoutes(points) else emptyList()
-        var routes = chooseRoutes(vehicleRoutes.await() + carRoutes, request.avoidMotorways)
+        val vehicleRoutes = async { fetchValhallaRoutes(points, profile, avoid) }
+        val carRoutes = if (allowCarRoutes(profile, avoid)) fetchOsrmRoutes(points) else emptyList()
+        var routes = chooseRoutes(vehicleRoutes.await() + carRoutes, avoid)
         currentCoroutineContext().ensureActive()
         // Valhalla treats use_highways=0 as a preference, not a hard ban. On Pakistani corridors
         // (e.g. Munara -> Gujrat via M-2), retrying with a heavy toll-booth penalty avoids motorways cleanly.
-        if (routes.isEmpty() && request.avoidMotorways) {
+        if (routes.isEmpty() && avoid) {
             val strictRoutes = fetchValhallaRoutes(points, profile, avoid = true, strictAvoid = true)
             currentCoroutineContext().ensureActive()
             routes = chooseRoutes(strictRoutes, avoid = true)
@@ -471,7 +476,7 @@ internal data class PakistanPlaceSeed(
     val aliases: List<String> = emptyList()
 )
 
-private val pakistanPlaceSeeds = listOf(
+internal val pakistanPlaceSeeds = listOf(
     PakistanPlaceSeed("Islamabad", "Islamabad Capital Territory, Pakistan", 33.6844, 73.0479, listOf("isb", "isl")),
     PakistanPlaceSeed("Rawalpindi", "Punjab, Pakistan", 33.5651, 73.0169, listOf("rwp", "pindi")),
     PakistanPlaceSeed("Lahore", "Punjab, Pakistan", 31.5204, 74.3587, listOf("lhr", "lhr city")),

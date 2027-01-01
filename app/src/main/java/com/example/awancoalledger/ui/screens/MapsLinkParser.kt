@@ -6,6 +6,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -64,16 +66,40 @@ private val STATIC_MAP_MARKERS_REGEX = Regex(
 )
 private val HTML_PIN_COORDS_REGEX = Regex("""!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)""")
 
-private val mapsRedirectClient: OkHttpClient by lazy {
+internal fun mapsFetchUrl(raw: String): HttpUrl? {
+    val url = raw.toHttpUrlOrNull() ?: return null
+    if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty()) return null
+    val host = url.host.removePrefix("www.").removePrefix("maps.")
+    return url.takeIf {
+        url.host == "maps.app.goo.gl" || (url.host == "goo.gl" && url.encodedPath.startsWith("/maps/")) ||
+            host in setOf("google.com", "google.com.pk", "google.co.uk", "google.ae", "google.co.in")
+    }
+}
+
+internal val mapsRedirectClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
-        .followRedirects(true)
-        .followSslRedirects(true)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .callTimeout(15, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            var request = chain.request()
+            // Validate every redirect before making a connection to its destination.
+            repeat(6) {
+                val response = chain.proceed(request)
+                if (!response.isRedirect) return@addInterceptor response
+                val next = response.use { it.header("Location")?.let(request.url::resolve) }
+                val url = next?.let { mapsFetchUrl(it.toString()) }
+                    ?: throw IOException("Unsupported Maps redirect")
+                request = request.newBuilder().url(url).build()
+            }
+            throw IOException("Too many Maps redirects")
+        }
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .build()
 }
 
-private fun isPakistanCoord(lat: Double, lon: Double): Boolean =
+internal fun isPakistanCoord(lat: Double, lon: Double): Boolean =
     lat.isFinite() && lon.isFinite() && lat in PK_LAT_MIN..PK_LAT_MAX && lon in PK_LON_MIN..PK_LON_MAX
 
 private fun formatCoord(v: Double): String = String.format(Locale.US, "%.5f", v)
@@ -242,6 +268,7 @@ internal fun parseMapsLocation(raw: String, fallbackLabel: String? = null): Plac
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return null
 
+    if (ANY_MAPS_URL_REGEX.find(trimmed)?.value?.toHttpUrlOrNull()?.isDirections() == true) return null
     parseDirectCoordinates(trimmed)?.let { return it }
 
     // Full 8+2/3 Plus Code directly (works 100% offline).
@@ -317,7 +344,9 @@ internal fun parseMapsLocation(raw: String, fallbackLabel: String? = null): Plac
 
 internal data class MapsLinkResolution(
     val place: PlacePoint?,
-    val nameHint: String? = null
+    val nameHint: String? = null,
+    val directions: Directions? = null,
+    val retryLink: String? = null
 )
 
 /**
@@ -348,24 +377,37 @@ internal fun parseResolvedMapsPage(
     return null
 }
 
-internal suspend fun resolveGoogleMapsLinkWithHint(raw: String): MapsLinkResolution =
+internal fun shortMapsLink(raw: String) = SHORT_MAPS_URL_REGEX.find(raw)?.value?.takeIf { mapsFetchUrl(it) != null }
+
+internal fun findAnyMapsUrl(raw: String): String? = ANY_MAPS_URL_REGEX.find(raw)?.value
+
+internal suspend fun resolveGoogleMapsLinkWithHint(
+    raw: String, importDirections: Boolean = false, client: OkHttpClient = mapsRedirectClient
+): MapsLinkResolution =
     withContext(Dispatchers.IO) {
         val label = extractSharedLabel(raw)
-        parseMapsLocation(raw, label)?.let { return@withContext MapsLinkResolution(it, it.title) }
+        val direct = ANY_MAPS_URL_REGEX.find(raw)?.value?.toHttpUrlOrNull()
+        direct?.let(::parseDirections)?.let {
+            return@withContext MapsLinkResolution(null, directions = it.takeIf { importDirections })
+        }
+        if (!importDirections || !SHORT_MAPS_URL_REGEX.containsMatchIn(raw)) {
+            parseMapsLocation(raw, label)?.let { return@withContext MapsLinkResolution(it, it.title) }
+        }
 
         val targetUrl = SHORT_MAPS_URL_REGEX.find(raw)?.value
             ?: ANY_MAPS_URL_REGEX.find(raw)?.value
             ?: return@withContext MapsLinkResolution(null, cleanPlaceLabel(label))
 
+        val url = mapsFetchUrl(targetUrl) ?: return@withContext MapsLinkResolution(null, cleanPlaceLabel(label))
         val request = Request.Builder()
-            .url(targetUrl)
+            .url(url)
             .header("User-Agent", TRIP_USER_AGENT)
             .header("Accept-Language", "en-US,en;q=0.9")
             .build()
 
         val fetched = try {
             suspendCancellableCoroutine<Pair<String, String?>?> { cont ->
-                val call = mapsRedirectClient.newCall(request)
+                val call = client.newCall(request)
                 cont.invokeOnCancellation { call.cancel() }
                 call.enqueue(object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
@@ -376,8 +418,8 @@ internal suspend fun resolveGoogleMapsLinkWithHint(raw: String): MapsLinkResolut
                         val result = try {
                             response.use { res ->
                                 val finalUrl = res.request.url.toString()
-                                val body = if (parseMapsLocation(finalUrl, label) == null) {
-                                    res.body?.string()?.take(512 * 1024)
+                                val body = if (!res.request.url.isDirections() && parseMapsLocation(finalUrl, label) == null) {
+                                    res.peekBody(512L * 1024).string()
                                 } else null
                                 finalUrl to body
                             }
@@ -392,8 +434,12 @@ internal suspend fun resolveGoogleMapsLinkWithHint(raw: String): MapsLinkResolut
             throw e
         } catch (_: Exception) {
             null
-        } ?: return@withContext MapsLinkResolution(null, cleanPlaceLabel(label))
+        } ?: return@withContext MapsLinkResolution(null, cleanPlaceLabel(label),
+            retryLink = targetUrl.takeIf { importDirections && SHORT_MAPS_URL_REGEX.matches(it) })
 
+        fetched.first.toHttpUrlOrNull()?.let(::parseDirections)?.let {
+            return@withContext MapsLinkResolution(null, directions = it.takeIf { importDirections })
+        }
         val resolved = parseResolvedMapsPage(fetched.first, fetched.second, label)
         val hint = cleanPlaceLabel(label ?: extractPlaceLabelFromUrl(fetched.first))
         MapsLinkResolution(resolved, resolved?.title ?: hint)

@@ -57,9 +57,14 @@ private fun sameOptionalCoordinates(a: PlacePoint?, b: PlacePoint?): Boolean = w
 internal data class OfflineRoute(
     val start: PlacePoint, val end: PlacePoint, val via: PlacePoint?,
     val vehicleType: String, val avoid: Boolean, val roundTrip: Boolean,
-    val route: RouteEstimate, val savedAt: Long = System.currentTimeMillis()
+    val route: RouteEstimate, val savedAt: Long = System.currentTimeMillis(),
+    val itinerary: Itinerary? = null
 ) {
-    fun samePath(other: OfflineRoute) =
+    val totalKm get() = route.totalKm(roundTrip)
+
+    fun samePath(other: OfflineRoute) = if (itinerary != null || other.itinerary != null)
+        savedRouteSyncId(this) == savedRouteSyncId(other)
+    else
         sameCoordinates(start, other.start) && sameCoordinates(end, other.end) &&
             sameOptionalCoordinates(via, other.via) && vehicleType == other.vehicleType &&
             avoid == other.avoid && roundTrip == other.roundTrip && route.sameAlternative(other.route)
@@ -69,7 +74,7 @@ internal data class OfflineRoute(
             (if (via == null || request.via == null) via == request.via else sameCoordinates(via, request.via, 0.0))
 
     fun matches(request: RouteRequest, type: String) =
-        vehicleType == type && sameCoordinates(start, request.start) &&
+        itinerary == null && vehicleType == type && sameCoordinates(start, request.start) &&
             sameCoordinates(end, request.end) && sameOptionalCoordinates(via, request.via) &&
             avoid == request.avoidMotorways && !(avoid && route.isMotorway == true)
 }
@@ -103,7 +108,7 @@ internal data class TripLibrary(
 
     fun matches(query: String): List<PlacePoint> {
         val q = query.trim()
-        val combined = dedupePlaces(places + routes.flatMap { listOfNotNull(it.start, it.via, it.end) }, 1e-4)
+        val combined = dedupePlaces(places + routes.flatMap { it.itinerary?.points ?: listOfNotNull(it.start, it.via, it.end) }, 1e-4)
         if (q.isEmpty()) return combined.take(6)
         return combined.mapNotNull { place ->
             placeMatchScore(q, place.title, place.subtitle)?.let { score ->
@@ -129,7 +134,7 @@ internal fun tripLibraryStore(
     return TripLibraryStore(
         file = AtomicFile(File(appContext.noBackupFilesDir, "trip-library-$name.json")),
         onLocalChange = if (shouldSync) {
-            { collection, syncId -> enqueueTripLibrarySync(appContext, collection, syncId) }
+            { collection, syncId -> enqueueTripLibrarySync(appContext, owner, collection, syncId) }
         } else {
             { _, _ -> }
         }
@@ -199,10 +204,14 @@ internal class TripLibraryStore(
 internal fun TripPlacesCard(
     draft: TripDraft,
     vehicleType: String,
+    average: Double,
+    price: Double?,
     onLibrary: (TripLibrary) -> Unit,
     onPicked: () -> Unit,
     saveFavoriteRequest: PlacePoint? = null,
     onSaveFavoriteHandled: () -> Unit = {},
+    editImportedRequest: Boolean = false,
+    onEditImportedHandled: () -> Unit = {},
     onPastTrips: (() -> Unit)?,
     places: @Composable () -> Unit
 ) {
@@ -210,10 +219,53 @@ internal fun TripPlacesCard(
     val haptics = LocalHapticFeedback.current
     val owner = FirebaseAuth.getInstance().currentUser?.uid ?: "local"
     val store = remember(context, owner) { tripLibraryStore(context, owner) }
+    val draftStore = remember(context, owner) { RouteImportStore(context, owner) }
     val storeVersion by TripLibraryStore.version.collectAsState()
+    val draftVersion by RouteImportStore.version.collectAsState()
     var library by remember(store) { mutableStateOf(TripLibrary()) }
+    var draftCount by remember(draftStore) { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf<ImportDraft?>(null) }
+    fun importRoute() {
+        open = false
+        onPicked()
+        importing = ImportDraft(vehicle = vehicleType, avoid = draft.avoidMotorways, budget = draft.budget())
+    }
+    fun editImportedRoute() {
+        val imported = draft.imported ?: return
+        open = false
+        onPicked()
+        importing = ImportDraft(
+            stops = imported.itinerary!!.points.map(ImportStop::from),
+            turn = imported.itinerary.turn.takeIf { imported.roundTrip },
+            vehicle = vehicleType,
+            avoid = imported.avoid,
+            estimate = imported.route,
+            budget = draft.budget()
+        )
+    }
+    LaunchedEffect(draftStore, draftVersion, importing) {
+        draftCount = try {
+            draftStore.access().size
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            0
+        }
+    }
+    LaunchedEffect(editImportedRequest) {
+        if (editImportedRequest) {
+            editImportedRoute()
+            onEditImportedHandled()
+        }
+    }
+    importing?.let { incoming ->
+        RouteImportDialog(incoming, { importing = null }, vehicleType, { route ->
+            draft.acceptImport(route, vehicleType)
+            importing = null
+        }, average, price)
+    }
     var map by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf<PlacePoint?>(null) }
     var name by remember { mutableStateOf("") }
@@ -243,7 +295,7 @@ internal fun TripPlacesCard(
         }
     }
 
-    val current = remember(draft.availableRoutes, draft.selectedRouteIndex, draft.isRoundTrip, vehicleType) {
+    val current = remember(draft.availableRoutes, draft.selectedRouteIndex, draft.isRoundTrip, draft.imported, vehicleType) {
         draft.offlineRoute(vehicleType)
     }
     val totalSaved = library.places.size + library.routes.size
@@ -256,10 +308,73 @@ internal fun TripPlacesCard(
                 onPicked()
                 map = true
             }
-            places()
+            val imported = draft.imported
+            if (imported == null) places() else {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        imported.itinerary!!.points.joinToString(" → ") { it.title },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            onClick = ::editImportedRoute,
+                            shape = RoutePillShape,
+                            color = colors.primary.copy(alpha = 0.12f),
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(Icons.Outlined.Edit, null, Modifier.size(15.dp), tint = colors.primary)
+                                Text(
+                                    "Edit imported stops",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.primary
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = { draft.clearImported() },
+                            shape = RoutePillShape,
+                            color = colors.surfaceVariant.copy(alpha = 0.65f),
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "Clear",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            IosFormDivider(16.dp)
+            ImportRouteActionRow(
+                draftCount = draftCount,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    importRoute()
+                },
+                wrappedInCard = false
+            )
             IosFormDivider(0.dp)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (!draft.showVia) {
+                if (!draft.showVia && imported == null) {
                     TripShortcut(Icons.Outlined.AddCircleOutline, "Add stop") {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onPicked()
@@ -337,6 +452,15 @@ internal fun TripPlacesCard(
                     .padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (tab == 1) {
+                    ImportRouteActionRow(
+                        draftCount = draftCount,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            importRoute()
+                        }
+                    )
+                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "Saved places & routes",
@@ -406,7 +530,7 @@ internal fun TripPlacesCard(
                 val filteredRoutes = remember(library.routes, search) {
                     if (search.isBlank()) library.routes
                     else library.routes.filter {
-                        listOfNotNull(it.start.title, it.end.title, it.via?.title, it.route.viaLabel)
+                        listOfNotNull(it.start.title, it.end.title, it.via?.title, it.route.viaLabel, it.itinerary?.points?.joinToString { p -> p.title })
                             .any { label -> label.contains(search.trim(), true) }
                     }
                 }
@@ -530,7 +654,7 @@ internal fun TripPlacesCard(
                         } else {
                             items(filteredRoutes) { saved ->
                                 val arrow = if (saved.roundTrip) "⇄" else "→"
-                                val km = saved.route.oneWayKm * if (saved.roundTrip) 2 else 1
+                                val km = saved.totalKm
                                 val matchesVehicle = saved.vehicleType == vehicleType
                                 Surface(shape = RoundedCornerShape(20.dp), color = colors.surface) {
                                     Column(
@@ -549,7 +673,7 @@ internal fun TripPlacesCard(
                                                 )
                                                 Text(
                                                     listOfNotNull(
-                                                        saved.via?.title,
+                                                        saved.itinerary?.points?.joinToString(" → ") { it.title } ?: saved.via?.title,
                                                         saved.route.viaLabel.takeIf(String::isNotBlank),
                                                         "${formatTripKm(km)} km",
                                                         saved.vehicleType,

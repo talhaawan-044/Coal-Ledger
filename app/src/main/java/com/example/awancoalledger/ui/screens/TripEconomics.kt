@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.sp
 import com.example.awancoalledger.data.FuelEntry
 import com.example.awancoalledger.data.FuelTrip
 import com.example.awancoalledger.data.TripCosts
+import java.math.BigDecimal
 import com.example.awancoalledger.data.countsAsFullTank
 import com.example.awancoalledger.ui.components.IosSwitch
 import com.example.awancoalledger.ui.theme.iOSGreen
@@ -39,7 +40,9 @@ internal class TransportInputs(private val saved: TripCosts?) {
     var actualFuel by mutableStateOf(saved?.takeUnless { it.estimatedFuel }?.fuel.editable())
     var keepPrice by mutableStateOf(saved?.pricePerLiter != null)
 
-    fun price(current: Double?) = if (enabled && keepPrice) saved?.pricePerLiter else current
+    var importPrice by mutableStateOf("")
+    fun price(current: Double?) = parseFlexibleNumber(importPrice)?.takeIf { it > 0 }
+        ?: if (enabled && keepPrice) saved?.pricePerLiter else current
 
     fun snapshot(km: Double, round: Boolean, model: TripFuelModel, tonnes: String): TripCosts? {
         if (!enabled) return null
@@ -353,8 +356,14 @@ internal data class ProfitSummary(
 
 internal fun summarizeCosts(costs: List<TripCosts>): ProfitSummary {
     val priced = costs.filter { it.revenue != null }
-    return ProfitSummary(costs.size, costs.sumOf { it.total }, priced.size, priced.sumOf { it.revenue ?: 0.0 },
-        if (priced.isEmpty()) null else priced.sumOf { it.profit ?: 0.0 }, costs.count { it.estimatedFuel })
+    return ProfitSummary(
+        count = costs.size,
+        cost = costs.sumOf { BigDecimal.valueOf(it.total) }.toDouble(),
+        pricedTrips = priced.size,
+        revenue = priced.sumOf { BigDecimal.valueOf(it.revenue ?: 0.0) }.toDouble(),
+        profit = if (priced.isEmpty()) null else priced.sumOf { BigDecimal.valueOf(it.profit ?: 0.0) }.toDouble(),
+        estimated = costs.count { it.estimatedFuel }
+    )
 }
 
 @Composable

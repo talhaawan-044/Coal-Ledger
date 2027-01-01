@@ -25,6 +25,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -248,12 +249,16 @@ private fun TileLayer(camera: MapCamera, size: IntSize, tilePixels: Float) {
 internal fun TripMap(
     draft: TripDraft,
     onDismiss: () -> Unit,
-    onSaveFavorite: ((PlacePoint) -> Unit)? = null
+    onSaveFavorite: ((PlacePoint) -> Unit)? = null,
+    previewStops: List<PlacePoint> = emptyList(),
+    previewTurn: Int? = null
 ) {
     val parentComposition = rememberCompositionContext()
     val currentDraft by rememberUpdatedState(draft)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val currentOnSaveFavorite by rememberUpdatedState(onSaveFavorite)
+    val currentPreviewStops by rememberUpdatedState(previewStops)
+    val currentPreviewTurn by rememberUpdatedState(previewTurn)
     val hostContext = LocalContext.current
     val hostView = LocalView.current
 
@@ -292,7 +297,9 @@ internal fun TripMap(
                     TripMapContent(
                         draft = currentDraft,
                         onDismiss = { dismiss() },
-                        onSaveFavorite = currentOnSaveFavorite
+                        onSaveFavorite = currentOnSaveFavorite,
+                        previewStops = currentPreviewStops,
+                        previewTurn = currentPreviewTurn
                     )
                 }
             }
@@ -316,250 +323,296 @@ internal fun TripMap(
 private fun TripMapContent(
     draft: TripDraft,
     onDismiss: () -> Unit,
-    onSaveFavorite: ((PlacePoint) -> Unit)? = null
+    onSaveFavorite: ((PlacePoint) -> Unit)? = null,
+    previewStops: List<PlacePoint> = emptyList(),
+    previewTurn: Int? = null
 ) {
     val routes = draft.availableRoutes
     val lines = remember(routes) { routes.map { route -> route.geometry.map { world(it.lat, it.lon) } } }
     val start = draft.origin?.let { world(it.lat, it.lon) }
     val via = draft.viaPoint?.let { world(it.lat, it.lon) }
     val end = draft.destination?.let { world(it.lat, it.lon) }
+    val previewWorld = remember(previewStops) { previewStops.map { world(it.lat, it.lon) } }
+    val hasPreview = lines.isEmpty() && previewWorld.size >= 2
     val selected = draft.selectedRouteIndex
     var pin by remember { mutableStateOf<PlacePoint?>(null) }
     val links = LocalUriHandler.current
     val linksContext = LocalContext.current
     val haptics = LocalHapticFeedback.current
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
-                    .imePadding()
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+                .imePadding()
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "Trip map",
-                        Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    TextButton(onClick = onDismiss) {
-                        Text("Done", fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                var size by remember { mutableStateOf(IntSize.Zero) }
-                val tilePixels = with(androidx.compose.ui.platform.LocalDensity.current) { 256.dp.toPx() }
-                val fit = remember(lines, start, via, end, size, tilePixels) {
-                    fitTrip(lines.flatten() + listOfNotNull(start, via, end), size, tilePixels)
-                }
-                var camera by remember(fit) { mutableStateOf(fit) }
-                val center = Offset(size.width / 2f, size.height / 2f)
-                fun pixel(point: WorldPoint) = center + Offset(
-                    ((point.x - camera.center.x) * camera.scale(tilePixels)).toFloat(),
-                    ((point.y - camera.center.y) * camera.scale(tilePixels)).toFloat()
+                Text(
+                    "Trip map",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
                 )
-                fun adjust(anchor: Offset, factor: Float, pan: Offset = Offset.Zero) {
-                    camera = camera.transform(anchor - center, pan, factor, tilePixels)
+                TextButton(onClick = onDismiss) {
+                    Text("Done", fontWeight = FontWeight.SemiBold)
                 }
-                val colors = MaterialTheme.colorScheme
-                Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(colors.surfaceVariant)
-                    .onSizeChanged { size = it }
-                    .pointerInput(fit) { detectTransformGestures { anchor, pan, zoom, _ -> adjust(anchor, zoom, pan) } }
-                    .pointerInput(fit, lines) {
-                        detectTapGestures(
-                            onDoubleTap = { adjust(it, 2f) },
-                            onLongPress = { tap ->
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                val p = camera.transform(Offset.Zero, center - tap, 1f, tilePixels).center.geo()
-                                val label = String.format(Locale.US, "%.6f, %.6f", p.lat, p.lon)
-                                pin = coordinatePlace(label)
-                                if (pin == null) android.widget.Toast.makeText(
-                                    linksContext, "Choose a point in Pakistan", android.widget.Toast.LENGTH_SHORT
-                                ).show()
-                            },
-                            onTap = { tap ->
-                                var best = 18.dp.toPx()
-                                var nearest: Int? = null
-                                lines.forEachIndexed { index, line ->
-                                    for (j in 1 until line.size) {
-                                        val distance = distanceToLine(tap, pixel(line[j - 1]), pixel(line[j]))
-                                        if (distance < best) { best = distance; nearest = index }
-                                    }
+            }
+            var size by remember { mutableStateOf(IntSize.Zero) }
+            val tilePixels = with(androidx.compose.ui.platform.LocalDensity.current) { 256.dp.toPx() }
+            val intermediate = draft.imported?.itinerary?.intermediate.orEmpty().map { world(it.lat, it.lon) }
+            val fit = remember(lines, start, via, end, intermediate, previewWorld, size, tilePixels) {
+                fitTrip(lines.flatten() + intermediate + previewWorld + listOfNotNull(start, via, end), size, tilePixels)
+            }
+            var camera by remember(fit) { mutableStateOf(fit) }
+            val center = Offset(size.width / 2f, size.height / 2f)
+            fun pixel(point: WorldPoint) = center + Offset(
+                ((point.x - camera.center.x) * camera.scale(tilePixels)).toFloat(),
+                ((point.y - camera.center.y) * camera.scale(tilePixels)).toFloat()
+            )
+            fun adjust(anchor: Offset, factor: Float, pan: Offset = Offset.Zero) {
+                camera = camera.transform(anchor - center, pan, factor, tilePixels)
+            }
+            val colors = MaterialTheme.colorScheme
+            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(colors.surfaceVariant)
+                .onSizeChanged { size = it }
+                .pointerInput(fit) { detectTransformGestures { anchor, pan, zoom, _ -> adjust(anchor, zoom, pan) } }
+                .pointerInput(fit, lines) {
+                    detectTapGestures(
+                        onDoubleTap = { adjust(it, 2f) },
+                        onLongPress = if (draft.imported != null || previewStops.isNotEmpty()) null else { tap ->
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            val p = camera.transform(Offset.Zero, center - tap, 1f, tilePixels).center.geo()
+                            val label = String.format(Locale.US, "%.6f, %.6f", p.lat, p.lon)
+                            pin = coordinatePlace(label)
+                            if (pin == null) android.widget.Toast.makeText(
+                                linksContext, "Choose a point in Pakistan", android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onTap = { tap ->
+                            var best = 18.dp.toPx()
+                            var nearest: Int? = null
+                            lines.forEachIndexed { index, line ->
+                                for (j in 1 until line.size) {
+                                    val distance = distanceToLine(tap, pixel(line[j - 1]), pixel(line[j]))
+                                    if (distance < best) { best = distance; nearest = index }
                                 }
-                                nearest?.let {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    draft.selectRouteOption(it)
-                                }
-                            })
-                    }) {
-                    if (size.width > 0 && size.height > 0) TileLayer(camera, size, tilePixels)
-                    val activeLineColor = colors.primary
-                    val inactiveLineColor = colors.onSurfaceVariant.copy(alpha = 0.78f)
-                    Canvas(Modifier.fillMaxSize()) {
-                        for (index in lines.indices.sortedBy { it == selected }) {
-                            val path = Path()
-                            lines[index].forEachIndexed { j, point ->
-                                val pos = pixel(point)
-                                if (j == 0) path.moveTo(pos.x, pos.y) else path.lineTo(pos.x, pos.y)
                             }
-                            val width = if (index == selected) 5.dp else 3.dp
-                            drawPath(path, Color.White, style = Stroke((width + 2.dp).toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-                            drawPath(
-                                path,
-                                if (index == selected) activeLineColor else inactiveLineColor,
-                                style = Stroke(width.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                            )
+                            nearest?.let {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                draft.selectRouteOption(it)
+                            }
+                        })
+                }) {
+                if (size.width > 0 && size.height > 0) TileLayer(camera, size, tilePixels)
+                val activeLineColor = colors.primary
+                val inactiveLineColor = colors.onSurfaceVariant.copy(alpha = 0.78f)
+                Canvas(Modifier.fillMaxSize()) {
+                    for (index in lines.indices.sortedBy { it == selected }) {
+                        val path = Path()
+                        lines[index].forEachIndexed { j, point ->
+                            val pos = pixel(point)
+                            if (j == 0) path.moveTo(pos.x, pos.y) else path.lineTo(pos.x, pos.y)
                         }
-                        fun marker(point: WorldPoint?, color: Color) {
-                            if (point == null) return
-                            drawCircle(Color.White, 9.dp.toPx(), pixel(point))
-                            drawCircle(color, 6.dp.toPx(), pixel(point))
+                        val width = if (index == selected) 5.dp else 3.dp
+                        drawPath(path, Color.White, style = Stroke((width + 2.dp).toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                        drawPath(
+                            path,
+                            if (index == selected) activeLineColor else inactiveLineColor,
+                            style = Stroke(width.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                    }
+                    fun marker(point: WorldPoint?, color: Color) {
+                        if (point == null) return
+                        drawCircle(Color.White, 9.dp.toPx(), pixel(point))
+                        drawCircle(color, 6.dp.toPx(), pixel(point))
+                    }
+                    if (hasPreview) {
+                        val roundTurn = previewTurn?.takeIf { it in 1 until previewWorld.lastIndex }
+                        val isRoundPreview = roundTurn != null && previewStops.first().at(previewStops.last())
+                        val splitIndex = roundTurn ?: previewWorld.lastIndex
+                        val outDash = PathEffect.dashPathEffect(floatArrayOf(14.dp.toPx(), 8.dp.toPx()), 0f)
+                        val outPath = Path().apply {
+                            for (j in 0..splitIndex.coerceAtMost(previewWorld.lastIndex)) {
+                                val pos = pixel(previewWorld[j])
+                                if (j == 0) moveTo(pos.x, pos.y) else lineTo(pos.x, pos.y)
+                            }
                         }
+                        drawPath(outPath, Color.White, style = Stroke(6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                        drawPath(outPath, activeLineColor, style = Stroke(3.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = outDash))
+                        if (isRoundPreview && splitIndex < previewWorld.lastIndex) {
+                            val backDash = PathEffect.dashPathEffect(floatArrayOf(9.dp.toPx(), 9.dp.toPx()), 6.dp.toPx())
+                            val backPath = Path().apply {
+                                for (j in splitIndex..previewWorld.lastIndex) {
+                                    val pos = pixel(previewWorld[j])
+                                    if (j == splitIndex) moveTo(pos.x, pos.y) else lineTo(pos.x, pos.y)
+                                }
+                            }
+                            drawPath(backPath, iOSOrange, style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = backDash))
+                        }
+                        for (j in 1 until previewWorld.lastIndex) {
+                            marker(previewWorld[j], iOSOrange)
+                        }
+                        if (isRoundPreview) {
+                            val pos = pixel(previewWorld.first())
+                            drawCircle(Color.White, 10.dp.toPx(), pos)
+                            drawCircle(iOSRed, 8.dp.toPx(), pos, style = Stroke(2.dp.toPx()))
+                            drawCircle(iOSGreen, 5.dp.toPx(), pos)
+                        } else {
+                            marker(previewWorld.first(), iOSGreen)
+                            marker(previewWorld.last(), iOSRed)
+                        }
+                    } else {
                         marker(start, iOSGreen)
                         marker(end, iOSRed)
                         marker(via, iOSOrange)
-                        marker(pin?.let { world(it.lat, it.lon) }, activeLineColor)
+                        intermediate.forEach { marker(it, iOSOrange) }
                     }
-                    Column(
-                        Modifier.align(Alignment.CenterEnd).padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    marker(pin?.let { world(it.lat, it.lon) }, activeLineColor)
+                }
+                Column(
+                    Modifier.align(Alignment.CenterEnd).padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val controlColor = colors.surface.copy(alpha = 0.94f)
+                    val controlBorder = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f))
+                    Surface(
+                        onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); adjust(center, 2f) },
+                        shape = CircleShape,
+                        color = controlColor,
+                        border = controlBorder
+                    ) { Icon(Icons.Outlined.Add, "Zoom in", Modifier.padding(10.dp).size(20.dp), tint = colors.onSurface) }
+                    Surface(
+                        onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); adjust(center, 0.5f) },
+                        shape = CircleShape,
+                        color = controlColor,
+                        border = controlBorder
+                    ) { Icon(Icons.Outlined.Remove, "Zoom out", Modifier.padding(10.dp).size(20.dp), tint = colors.onSurface) }
+                    Surface(
+                        onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); camera = fit },
+                        shape = CircleShape,
+                        color = controlColor,
+                        border = controlBorder
+                    ) { Icon(Icons.Outlined.CenterFocusStrong, "Fit route", Modifier.padding(10.dp).size(20.dp), tint = colors.primary) }
+                }
+
+                // Bottom overlay keeps attribution + pin/route controls strictly inside the safe viewport
+                // without shrinking or re-centering the map when a pin is dropped.
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                    horizontalAlignment = Alignment.End
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(topStart = 10.dp),
+                        color = colors.surface.copy(alpha = 0.9f)
                     ) {
-                        val controlColor = colors.surface.copy(alpha = 0.94f)
-                        val controlBorder = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f))
-                        Surface(
-                            onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); adjust(center, 2f) },
-                            shape = CircleShape,
-                            color = controlColor,
-                            border = controlBorder
-                        ) { Icon(Icons.Outlined.Add, "Zoom in", Modifier.padding(10.dp).size(20.dp), tint = colors.onSurface) }
-                        Surface(
-                            onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); adjust(center, 0.5f) },
-                            shape = CircleShape,
-                            color = controlColor,
-                            border = controlBorder
-                        ) { Icon(Icons.Outlined.Remove, "Zoom out", Modifier.padding(10.dp).size(20.dp), tint = colors.onSurface) }
-                        Surface(
-                            onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); camera = fit },
-                            shape = CircleShape,
-                            color = controlColor,
-                            border = controlBorder
-                        ) { Icon(Icons.Outlined.CenterFocusStrong, "Fit route", Modifier.padding(10.dp).size(20.dp), tint = colors.primary) }
+                        Text(
+                            "© OpenStreetMap contributors",
+                            Modifier.clickable {
+                                links.openUri("https://www.openstreetmap.org/copyright")
+                            }.padding(horizontal = 8.dp, vertical = 5.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant
+                        )
                     }
 
-                    // Bottom overlay keeps attribution + pin/route controls strictly inside the safe viewport
-                    // without shrinking or re-centering the map when a pin is dropped.
-                    Column(
-                        Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
-                        horizontalAlignment = Alignment.End
-                    ) {
+                    val point = pin
+                    if (point != null) {
                         Surface(
-                            shape = RoundedCornerShape(topStart = 10.dp),
-                            color = colors.surface.copy(alpha = 0.9f)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            color = colors.surface.copy(alpha = 0.98f),
+                            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f))
                         ) {
-                            Text(
-                                "© OpenStreetMap contributors",
-                                Modifier.clickable {
-                                    links.openUri("https://www.openstreetmap.org/copyright")
-                                }.padding(horizontal = 8.dp, vertical = 5.dp),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant
-                            )
-                        }
-
-                        val point = pin
-                        if (point != null) {
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
-                                shape = RoundedCornerShape(18.dp),
-                                color = colors.surface.copy(alpha = 0.98f),
-                                border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f))
+                            Column(
+                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Column(
-                                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            "Pin · ${point.title}",
-                                            modifier = Modifier.weight(1f),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (onSaveFavorite != null) {
-                                            TextButton(
-                                                onClick = {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    onSaveFavorite(point)
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                            ) {
-                                                Icon(Icons.Outlined.StarOutline, null, Modifier.size(16.dp), tint = iOSOrange)
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("Save", color = iOSOrange, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                            }
+                                    Text(
+                                        "Pin · ${point.title}",
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (onSaveFavorite != null) {
+                                        TextButton(
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onSaveFavorite(point)
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Icon(Icons.Outlined.StarOutline, null, Modifier.size(16.dp), tint = iOSOrange)
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Save", color = iOSOrange, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                         }
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        val actionMod = Modifier.weight(1f)
-                                        TextButton(
-                                            onClick = { draft.selectOrigin(point); pin = null },
-                                            modifier = actionMod,
-                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-                                        ) { Text("From", fontWeight = FontWeight.SemiBold, maxLines = 1) }
-                                        TextButton(
-                                            onClick = { draft.showVia = true; draft.selectVia(point); pin = null },
-                                            modifier = actionMod,
-                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-                                        ) { Text("Stop", fontWeight = FontWeight.SemiBold, maxLines = 1) }
-                                        TextButton(
-                                            onClick = { draft.selectDestination(point); pin = null },
-                                            modifier = actionMod,
-                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-                                        ) { Text("To", fontWeight = FontWeight.SemiBold, maxLines = 1) }
-                                        TextButton(
-                                            onClick = { pin = null },
-                                            modifier = actionMod,
-                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-                                        ) { Text("Cancel", maxLines = 1) }
                                     }
                                 }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val actionMod = Modifier.weight(1f)
+                                    TextButton(
+                                        onClick = { draft.selectOrigin(point); pin = null },
+                                        modifier = actionMod,
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                                    ) { Text("From", fontWeight = FontWeight.SemiBold, maxLines = 1) }
+                                    TextButton(
+                                        onClick = { draft.showVia = true; draft.selectVia(point); pin = null },
+                                        modifier = actionMod,
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                                    ) { Text("Stop", fontWeight = FontWeight.SemiBold, maxLines = 1) }
+                                    TextButton(
+                                        onClick = { draft.selectDestination(point); pin = null },
+                                        modifier = actionMod,
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                                    ) { Text("To", fontWeight = FontWeight.SemiBold, maxLines = 1) }
+                                    TextButton(
+                                        onClick = { pin = null },
+                                        modifier = actionMod,
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                                    ) { Text("Cancel", maxLines = 1) }
+                                }
                             }
-                        } else {
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                color = colors.background
-                            ) {
-                                Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-                                    Text(
-                                        if (draft.request != null) "Finding routes…" else "Long press to set a place · Tap a line to select",
-                                        Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                    if (routes.isNotEmpty()) Row(
-                                        Modifier.horizontalScroll(rememberScrollState())
-                                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        routes.forEachIndexed { i, route ->
-                                            val km = route.oneWayKm * if (draft.isRoundTrip) 2 else 1
-                                            CategoryFilterChip(
-                                                "${route.viaLabel.ifBlank { "Route ${i + 1}" }} · ${formatTripKm(km)} km",
-                                                i == selected
-                                            ) { draft.selectRouteOption(i) }
-                                        }
+                        }
+                    } else {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = colors.background
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                                Text(
+                                    when {
+                                        draft.request != null -> "Finding routes…"
+                                        hasPreview -> "Stop preview · straight lines only (not road distance)"
+                                        else -> "Long press to set a place · Tap a line to select"
+                                    },
+                                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                if (routes.isNotEmpty()) Row(
+                                    Modifier.horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    routes.forEachIndexed { i, route ->
+                                        val km = route.totalKm(draft.isRoundTrip)
+                                        CategoryFilterChip(
+                                            "${route.viaLabel.ifBlank { "Route ${i + 1}" }} · ${formatTripKm(km)} km",
+                                            i == selected
+                                        ) { draft.selectRouteOption(i) }
                                     }
                                 }
                             }
@@ -569,3 +622,4 @@ private fun TripMapContent(
             }
         }
     }
+}

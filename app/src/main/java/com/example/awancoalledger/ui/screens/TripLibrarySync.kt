@@ -47,7 +47,11 @@ internal fun savedRouteSyncId(route: OfflineRoute): String {
         roundScaled(route.route.oneWayKm, 10L).toString(),
         route.route.viaCode.trim().lowercase(Locale.ROOT)
     ).joinToString("|")
-    return "r_${sha256Prefix(key)}"
+    val identity = route.itinerary?.let {
+        val shape = syncShape(route.route.geometry).orEmpty()
+        "$key|${it.key()}|${route.route.oneWayKm}|${route.route.returnKm}|${route.route.durationMinutes}|${route.route.hasTolls}|$shape"
+    } ?: key
+    return "r_${sha256Prefix(identity)}"
 }
 
 internal data class TripLibraryDiff(
@@ -138,6 +142,18 @@ internal fun placeToFirestoreMap(library: TripLibrary, syncId: String): Map<Stri
     )
 }
 
+// Store the full polyline locally. Thin only the outbound copy, retaining both endpoints.
+private fun syncShape(points: List<GeoPoint>): String? {
+    var encoded = encodeShape(points)
+    if (encoded.length <= MAX_FIRESTORE_SHAPE_LENGTH) return encoded.ifEmpty { null }
+    var valid = decodeShape(encoded)
+    while (encoded.length > MAX_FIRESTORE_SHAPE_LENGTH) {
+        valid = valid.filterIndexed { index, _ -> index % 2 == 0 || index == valid.lastIndex }
+        encoded = encodeShape(valid)
+    }
+    return encoded
+}
+
 internal fun routeToFirestoreMap(
     library: TripLibrary,
     syncId: String,
@@ -150,8 +166,7 @@ internal fun routeToFirestoreMap(
         if (!active.route.oneWayKm.isFinite() || active.route.oneWayKm <= 0.0) return null
         val fallbackTs = active.savedAt.takeIf { it > 0L } ?: 1L
         val lastUpdated = (library.routeUpdated?.get(syncId) ?: fallbackTs).coerceAtLeast(1L)
-        val encodedShape = encodeShape(active.route.geometry)
-            .takeIf { it.isNotEmpty() && it.length <= MAX_FIRESTORE_SHAPE_LENGTH }
+        val encodedShape = syncShape(active.route.geometry)
         val data = mutableMapOf<String, Any>(
             "schemaVersion" to 1,
             "syncId" to syncId,
@@ -185,6 +200,15 @@ internal fun routeToFirestoreMap(
             data["viaSubtitle"] = deleteFieldValue
             data["viaLat"] = deleteFieldValue
             data["viaLon"] = deleteFieldValue
+        }
+        active.itinerary?.let { plan ->
+            if (!plan.valid() || plan.round != active.roundTrip || plan.round != (active.route.returnKm != null)) return null
+            data["schemaVersion"] = 2
+            data["turn"] = plan.turn
+            data["stops"] = plan.points.map {
+                mapOf("title" to it.title, "subtitle" to it.subtitle, "lat" to it.lat, "lon" to it.lon)
+            }
+            data["returnKm"] = active.route.returnKm ?: deleteFieldValue
         }
         data["durationMinutes"] = active.route.durationMinutes ?: deleteFieldValue
         data["isMotorway"] = active.route.isMotorway ?: deleteFieldValue
@@ -283,7 +307,25 @@ internal fun applyRemoteRouteToLibrary(
     val savedAt = (data["savedAt"] as? Number)?.toLong()?.takeIf { it > 0L } ?: lastUpdated.coerceAtLeast(1L)
     val shape = (data["shape"] as? String)?.takeIf { it.isNotEmpty() }
     val geometry = shape?.let(::decodeShape).orEmpty()
+    val version = (data["schemaVersion"] as? Number)?.toInt() ?: 1
+    if (version !in 1..2) return null
+    val back = (data["returnKm"] as? Number)?.toDouble()
+    val plan = if (version == 2) {
+        val stops = data["stops"] as? List<*> ?: return null
+        if (stops.size !in 2..MAX_IMPORT_STOPS) return null
+        val points = stops.map {
+            val p = it as? Map<*, *> ?: return null
+            PlacePoint(p["title"] as? String ?: return null, p["subtitle"] as? String ?: "",
+                (p["lat"] as? Number)?.toDouble() ?: return null, (p["lon"] as? Number)?.toDouble() ?: return null)
+        }
+        val plan = Itinerary(points, (data["turn"] as? Number)?.toInt() ?: return null)
+        if (!plan.valid() || points.first() != start || points[plan.turn] != end ||
+            plan.intermediate.singleOrNull() != via || plan.round != data["roundTrip"] || plan.round != (back != null) ||
+            back != null && (!back.isFinite() || back <= 0)) return null
+        plan
+    } else null
     val route = OfflineRoute(
+        itinerary = plan,
         start = start,
         end = end,
         via = via,
@@ -291,6 +333,7 @@ internal fun applyRemoteRouteToLibrary(
         avoid = data["avoid"] as? Boolean ?: false,
         roundTrip = data["roundTrip"] as? Boolean ?: false,
         route = RouteEstimate(
+            returnKm = back.takeIf { plan != null },
             oneWayKm = oneWayKm,
             durationMinutes = (data["durationMinutes"] as? Number)?.toInt(),
             viaCode = data["viaCode"] as? String ?: "",
@@ -349,10 +392,10 @@ private fun decodePoint(data: Map<String, Any>, prefix: String): PlacePoint? {
     return PlacePoint(title = title, subtitle = subtitle, lat = lat, lon = lon)
 }
 
-internal fun enqueueTripLibrarySync(context: Context, collection: String, syncId: String) {
-    if (FirebaseAuth.getInstance().currentUser?.uid == null) return
+internal fun enqueueTripLibrarySync(context: Context, owner: String, collection: String, syncId: String) {
+    if (FirebaseAuth.getInstance().currentUser?.uid != owner) return
     val workManager = WorkManager.getInstance(context.applicationContext)
-    val workData = workDataOf("collection" to collection, "syncId" to syncId)
+    val workData = workDataOf("owner" to owner, "collection" to collection, "syncId" to syncId)
     val constraints = Constraints.Builder()
         .setRequiredNetworkType(NetworkType.CONNECTED)
         .build()
@@ -361,7 +404,7 @@ internal fun enqueueTripLibrarySync(context: Context, collection: String, syncId
         .setInputData(workData)
         .build()
     workManager.enqueueUniqueWork(
-        "sync_${collection}_${syncId}",
+        "sync_${owner}_${collection}_${syncId}",
         ExistingWorkPolicy.REPLACE,
         request
     )

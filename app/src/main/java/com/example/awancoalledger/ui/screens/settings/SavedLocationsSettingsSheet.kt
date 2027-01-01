@@ -35,8 +35,24 @@ internal fun SavedLocationsSettingsSheet(
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val owner = remember { importOwner() }
+    val draftStore = remember(context, owner) { RouteImportStore(context, owner) }
+    val draftVersion by RouteImportStore.version.collectAsState()
+    var draftCount by remember(draftStore) { mutableIntStateOf(0) }
+    var importing by remember { mutableStateOf<ImportDraft?>(null) }
+    importing?.let { RouteImportDialog(it, { importing = null }) }
     val store = remember(context) { tripLibraryStore(context) }
     val storeVersion by TripLibraryStore.version.collectAsState()
+
+    LaunchedEffect(draftStore, draftVersion, importing) {
+        draftCount = try {
+            draftStore.access().size
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            0
+        }
+    }
 
     var library by remember(store) { mutableStateOf(TripLibrary()) }
     var loading by remember(store) { mutableStateOf(true) }
@@ -76,7 +92,7 @@ internal fun SavedLocationsSettingsSheet(
     val filteredRoutes = remember(library.routes, normalizedQuery) {
         if (normalizedQuery.isEmpty()) library.routes
         else library.routes.filter { route ->
-            listOfNotNull(route.start.title, route.via?.title, route.end.title, route.route.viaLabel)
+            listOfNotNull(route.start.title, route.via?.title, route.end.title, route.route.viaLabel, route.itinerary?.points?.joinToString { it.title })
                 .joinToString(" ")
                 .lowercase(Locale.ENGLISH)
                 .contains(normalizedQuery)
@@ -110,7 +126,7 @@ internal fun SavedLocationsSettingsSheet(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Manage or remove saved places and offline routes",
+                        text = "Manual ledger backups exclude saved places and offline routes.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -158,6 +174,15 @@ internal fun SavedLocationsSettingsSheet(
                 )
             )
 
+            if (tab == 1) {
+                ImportRouteActionRow(
+                    draftCount = draftCount,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        importing = ImportDraft()
+                    }
+                )
+            }
             when {
                 loading -> {
                     Box(
@@ -261,9 +286,10 @@ internal fun SavedLocationsSettingsSheet(
                             key = { "${it.savedAt}|${it.start.lat},${it.start.lon}|${it.end.lat},${it.end.lon}|${it.via?.lat},${it.via?.lon}|${it.vehicleType}|${it.avoid}|${it.roundTrip}|${it.route.oneWayKm}|${it.route.durationMinutes}|${it.route.hasTolls}" }
                         ) { saved ->
                             val arrow = if (saved.roundTrip) "⇄" else "→"
-                            val km = saved.route.oneWayKm * if (saved.roundTrip) 2 else 1
+                            val km = saved.totalKm
                             val label = listOfNotNull(
                                 "${formatTripKm(km)} km",
+                                saved.itinerary?.points?.joinToString(" → ") { it.title },
                                 saved.route.viaLabel.takeIf { it.isNotBlank() },
                                 saved.vehicleType.lowercase(Locale.ENGLISH).replaceFirstChar { it.uppercase() }
                             ).joinToString(" · ")

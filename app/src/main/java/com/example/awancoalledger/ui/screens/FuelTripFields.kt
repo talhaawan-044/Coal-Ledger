@@ -944,11 +944,14 @@ private fun RouteEditor(
         Suggestions(field)
     }
 
+    var editImportedRequest by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TripPlacesCard(
-            draft = draft, vehicleType = vehicleType, onLibrary = { library = it },
+            draft = draft, vehicleType = vehicleType, average = avgKmPerLiter, price = fuelPricePerLiter, onLibrary = { library = it },
             onPicked = ::finishSearch, saveFavoriteRequest = favoriteRequest,
             onSaveFavoriteHandled = { favoriteRequest = null },
+            editImportedRequest = editImportedRequest,
+            onEditImportedHandled = { editImportedRequest = false },
             onPastTrips = if (savedTrips.isEmpty()) null else ({
                 finishSearch()
                 showSavedTripsSheet = true
@@ -985,7 +988,13 @@ private fun RouteEditor(
         }
 
         val fuel = draft.fuelModel(avgKmPerLiter, fuelPricePerLiter)
-        TripDistanceCard(draft, fuel, attempted, fields.distance) { activeField = null }
+        TripDistanceCard(
+            draft = draft,
+            fuel = fuel,
+            attempted = attempted,
+            focus = fields.distance,
+            onEditRoute = { editImportedRequest = true }
+        ) { activeField = null }
         if (draft.availableRoutes.any { !it.isApproximate }) {
             TripRoutePicker(draft, vehicleType, fuel)
         }

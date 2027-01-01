@@ -1,6 +1,7 @@
 package com.example.awancoalledger
 
 import android.os.Bundle
+import com.example.awancoalledger.ui.screens.*
 import androidx.fragment.app.FragmentActivity
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -110,7 +111,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleSharedLocationIntent(intent)
+        if (savedInstanceState == null) handleSharedLocationIntent(intent)
         
         val database = LedgerDatabase.getDatabase(this)
         val repository = LedgerRepository(database.ledgerDao())
@@ -357,7 +358,7 @@ class MainActivity : FragmentActivity() {
                     )
                 } else {
                     MainAppContainer(factory, appBackdrop)
-                    SharedPlacePromptHost(appContext)
+                    SharedPlacePromptHost(appContext, factory)
                 }
                 }
             }
@@ -747,9 +748,40 @@ fun PlaceholderScreen(title: String) {
 }
 
 @Composable
-private fun SharedPlacePromptHost(context: Context) {
+private fun SharedPlacePromptHost(context: Context, factory: LedgerViewModelFactory) {
     val pendingRaw by com.example.awancoalledger.ui.screens.SharedPlaceInbox.pending.collectAsState()
-    val raw = pendingRaw ?: return
+    val item = pendingRaw ?: return
+    key(item.id) {
+        if (item.owner != importOwner()) {
+            LaunchedEffect(item) { SharedPlaceInbox.consume() }
+        } else SharedMapsReview(context, factory, item)
+    }
+}
+
+@Composable
+private fun SharedMapsReview(context: Context, factory: LedgerViewModelFactory, item: SharedMapsItem) {
+    val raw = item.raw
+    var routeDraft by remember { mutableStateOf<ImportDraft?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var useRoute by remember { mutableStateOf<ImportDraft?>(null) }
+    DisposableEffect(item) {
+        val auth = com.google.firebase.auth.FirebaseAuth.getInstance()
+        val listener = com.google.firebase.auth.FirebaseAuth.AuthStateListener {
+            if (item.owner != importOwner() && SharedPlaceInbox.pending.value == item) SharedPlaceInbox.consume()
+        }
+        auth.addAuthStateListener(listener)
+        onDispose { auth.removeAuthStateListener(listener) }
+    }
+    useRoute?.let {
+        ImportedTripEntry(it, factory, SharedPlaceInbox::consume)
+        return
+    }
+    routeDraft?.let {
+        RouteImportDialog(it, onClose = {
+            if (SharedPlaceInbox.pending.value == item) SharedPlaceInbox.consume()
+        }, onUse = { chosen -> useRoute = chosen }, initialMessage = problem)
+        return
+    }
     val scope = rememberCoroutineScope()
 
     var resolving by remember(raw) { mutableStateOf(true) }
@@ -759,7 +791,33 @@ private fun SharedPlacePromptHost(context: Context) {
     var saving by remember(raw) { mutableStateOf(false) }
 
     LaunchedEffect(raw) {
-        val result = com.example.awancoalledger.ui.screens.resolveGoogleMapsLinkWithHint(raw)
+        val store = RouteImportStore(context, item.owner)
+        val previous = try { store.access().find { it.id == item.id } }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { null }
+        if (previous != null && previous.stops.isNotEmpty()) {
+            routeDraft = previous
+            return@LaunchedEffect
+        }
+        val short = shortMapsLink(raw)
+        if (short != null && previous == null) {
+            try { store.put(ImportDraft(id = item.id, link = short)) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { /* Resolution still works when storage is unavailable. */ }
+        }
+        val result = resolveGoogleMapsLinkWithHint(raw, importDirections = true)
+        val directions = result.directions
+        if (directions != null || result.retryLink != null) {
+            val stops = directions?.stops.orEmpty()
+            problem = directions?.error ?: result.retryLink?.let { "Could not open the short link. Retry when online." }
+            routeDraft = ImportDraft(id = item.id, link = result.retryLink.orEmpty(), stops = stops, turn = inferTurn(stops))
+            return@LaunchedEffect
+        }
+        if (short != null) {
+            try { store.remove(item.id) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { /* Keep the unresolved draft for retry. */ }
+        }
         resolved = result.place
         placeName = result.place?.title ?: result.nameHint.orEmpty()
         resolving = false
@@ -788,7 +846,7 @@ private fun SharedPlacePromptHost(context: Context) {
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Save Shared Place",
+                    text = if (resolving) "Google Maps" else "Save Shared Place",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface

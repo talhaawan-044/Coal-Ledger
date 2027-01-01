@@ -24,14 +24,15 @@ internal data class TripFuelEstimate(val outbound: Double, val returning: Double
 internal data class TripFuelModel(
     val outboundKmL: Double,
     val price: Double?,
-    val returnKmL: Double = outboundKmL
+    val returnKmL: Double = outboundKmL,
+    val outboundKm: Double? = null
 ) {
     fun estimate(totalKm: Double, roundTrip: Boolean): TripFuelEstimate? {
         if (!totalKm.isFinite() || totalKm <= 0 || !outboundKmL.isFinite() || outboundKmL <= 0) return null
         if (roundTrip && (!returnKmL.isFinite() || returnKmL <= 0)) return null
-        val leg = if (roundTrip) totalKm / 2 else totalKm
+        val leg = if (roundTrip) outboundKm?.takeIf { it > 0 && it < totalKm } ?: (totalKm / 2) else totalKm
         val outbound = leg / outboundKmL
-        val returning = if (roundTrip) leg / returnKmL else 0.0
+        val returning = if (roundTrip) (totalKm - leg) / returnKmL else 0.0
         val liters = outbound + returning
         if (!liters.isFinite()) return null
         val cost = price?.let { it * liters }?.takeIf { it.isFinite() && it > 0 }

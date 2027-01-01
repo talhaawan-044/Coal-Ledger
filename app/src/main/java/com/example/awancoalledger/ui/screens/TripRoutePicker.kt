@@ -39,7 +39,7 @@ import kotlin.math.min
 internal fun TripRoutePicker(draft: TripDraft, vehicleType: String, fuel: TripFuelModel) {
     val haptics = LocalHapticFeedback.current
     val options = draft.availableRoutes
-    val shortest = options.minOf { it.oneWayKm }
+    val shortest = options.minOf { it.totalKm(draft.isRoundTrip) }
     val fastest = options.mapNotNull { it.durationMinutes }.minOrNull()
     val scale = if (draft.isRoundTrip) 2 else 1
     val colors = MaterialTheme.colorScheme
@@ -60,12 +60,12 @@ internal fun TripRoutePicker(draft: TripDraft, vehicleType: String, fuel: TripFu
         displayedIndices.forEach { index ->
             val route = options[index]
             val chosen = index == draft.selectedRouteIndex
-            val km = route.oneWayKm * scale
+            val km = route.totalKm(draft.isRoundTrip)
             val details = buildList {
                 add("${formatTripKm(km)} km")
-                route.durationMinutes?.let { add(formatDuration(it * scale)) }
+                route.durationMinutes?.let { add(formatDuration(if (route.returnKm != null) it else it * scale)) }
                 if (options.size > 1) {
-                    if (route.oneWayKm == shortest) add("Shortest")
+                    if (km == shortest) add("Shortest")
                     if (fastest != null && route.durationMinutes == fastest) add("Fastest")
                 }
             }

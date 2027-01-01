@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.awancoalledger.ui.components.IosSwitch
 import com.example.awancoalledger.ui.components.LiquidSegmentedControl
+import com.example.awancoalledger.ui.theme.iOSGreen
 import com.example.awancoalledger.ui.theme.iOSOrange
 import com.example.awancoalledger.ui.theme.iOSRed
 
@@ -124,7 +125,12 @@ internal fun RowScope.TripShortcut(icon: ImageVector, label: String, onClick: ()
 
 @Composable
 internal fun TripDistanceCard(
-    draft: TripDraft, fuel: TripFuelModel, attempted: Boolean, focus: FocusRequester, onDistanceFocus: () -> Unit
+    draft: TripDraft,
+    fuel: TripFuelModel,
+    attempted: Boolean,
+    focus: FocusRequester,
+    onEditRoute: (() -> Unit)? = null,
+    onDistanceFocus: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val km = draft.parsedKm()
@@ -146,6 +152,7 @@ internal fun TripDistanceCard(
         val numberWidth = with(LocalDensity.current) { measured.size.width.toDp() + 3.dp }
         BasicTextField(
             value = draft.distance,
+            readOnly = draft.imported != null,
             onValueChange = {
                 val clean = sanitizeDecimalInput(it).take(14)
                 if (clean != draft.distance) draft.updateManualDistance(clean)
@@ -201,7 +208,7 @@ internal fun TripDistanceCard(
                                 Estimate(estimate, Modifier.weight(1f).padding(start = 16.dp))
                             }
                             if (routing) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                            else if (draft.canRoute) IconButton(onClick = draft::recalculate) {
+                            else if (draft.canRoute && draft.imported == null) IconButton(onClick = draft::recalculate) {
                                 Icon(Icons.Outlined.Refresh, if (draft.routeFailed) "Retry route" else "Recalculate",
                                     tint = colors.primary)
                             }
@@ -218,6 +225,118 @@ internal fun TripDistanceCard(
                 }
                 if (hint != null) Text(hint, Modifier.padding(top = 5.dp),
                     style = MaterialTheme.typography.bodySmall, color = if (invalid) colors.error else muted)
+            }
+            if (draft.imported != null) {
+                val route = draft.imported!!
+                val outboundStops = route.itinerary?.outbound
+                val returnStops = route.itinerary?.returning
+                val outLabel = outboundStops?.let { "Outbound · ${it.first().title} → ${it.last().title}" } ?: "One-way"
+                val backLabel = returnStops?.let { "Return · ${it.first().title} → ${it.last().title}" } ?: "Return"
+                IosFormDivider(16.dp)
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(Modifier.size(8.dp).background(iOSGreen, CircleShape))
+                        Text(
+                            text = outLabel,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${formatTripKm(route.route.oneWayKm)} km",
+                            style = TextStyle(
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                                color = colors.onSurface
+                            )
+                        )
+                    }
+                    route.route.returnKm?.let { backKm ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(Modifier.size(8.dp).background(iOSRed, CircleShape))
+                            Text(
+                                text = backLabel,
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${formatTripKm(backKm)} km",
+                                style = TextStyle(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum",
+                                    color = colors.onSurface
+                                )
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (onEditRoute != null) {
+                            Surface(
+                                onClick = onEditRoute,
+                                shape = RoutePillShape,
+                                color = colors.primary.copy(alpha = 0.12f),
+                                modifier = Modifier.heightIn(min = 40.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Edit, null, Modifier.size(15.dp), tint = colors.primary)
+                                    Text(
+                                        "Edit route",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.primary
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            onClick = draft::unlockManual,
+                            shape = RoutePillShape,
+                            color = colors.surfaceVariant.copy(alpha = 0.65f),
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Outlined.LockOpen, null, Modifier.size(15.dp), tint = colors.onSurfaceVariant)
+                                Text(
+                                    "Unlock manual",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+                return@Column
             }
             Box(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                 LiquidSegmentedControl(

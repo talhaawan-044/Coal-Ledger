@@ -117,7 +117,12 @@ internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = f
         tonnes = costs?.tonnes?.let(::formatEditableNumber).orEmpty()
     }
 
-    fun fuelModel(average: Double, price: Double?) = fuelInputs.model(average, transport.price(price))
+    var imported by mutableStateOf<OfflineRoute?>(null)
+        private set
+    var outboundKm by mutableStateOf(existing?.tripOutboundKm)
+        private set
+
+    fun fuelModel(average: Double, price: Double?) = fuelInputs.model(average, transport.price(price)).copy(outboundKm = outboundKm)
 
     fun forSave(average: Double, price: Double?, odometer: TripOdometer): FuelTrip? {
         val trip = value() ?: return null
@@ -181,7 +186,7 @@ internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = f
     private var motorway = existing?.let {
         it.tripMotorway ?: if (it.tripSource == null) isMotorwayTrip(it).takeIf { value -> value } else null
     }
-    private var oneWayKm = existing?.tripKm?.div(multiplier)
+    private var oneWayKm = existing?.tripOutboundKm ?: existing?.tripKm?.div(multiplier)
     private val multiplier get() = if (isRoundTrip) 2.0 else 1.0
     val canRoute get() = origin != null && destination != null && (viaText.isBlank() || viaPoint != null)
 
@@ -196,11 +201,14 @@ internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = f
             tripSource = savedSource ?: source.takeUnless { it == DistanceSource.NONE }?.name,
             tripRoadLabel = roadLabel.ifBlank { null },
             tripMotorway = motorway,
-            tripAvoidMotorways = avoidMotorways
+            tripAvoidMotorways = avoidMotorways,
+            tripOutboundKm = outboundKm
         )
     }
 
     private fun clearOptions() {
+        imported = null
+        outboundKm = null
         request = null
         nearbyRoute = null
         routeFailed = false
@@ -230,6 +238,32 @@ internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = f
         } else if (viaText.isNotBlank() && viaPoint == null) {
             message = "Select the stop from suggestions or enter the full distance manually."
         }
+    }
+
+    fun clearImported() {
+        if (imported == null) return
+        origin = null
+        destination = null
+        viaPoint = null
+        from = ""
+        to = ""
+        viaText = ""
+        showVia = false
+        isRoundTrip = false
+        distance = ""
+        oneWayKm = null
+        source = DistanceSource.NONE
+        itineraryChanged()
+    }
+
+    fun unlockManual() {
+        if (imported == null) return
+        val keptKm = parsedKm()
+        clearOptions()
+        savedSource = "MANUAL"
+        source = if (keptKm != null && keptKm > 0) DistanceSource.MANUAL else DistanceSource.NONE
+        oneWayKm = keptKm?.div(multiplier)
+        message = "Manual distance unlocked — edit km above."
     }
 
     fun recalculate() {
@@ -301,7 +335,8 @@ internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = f
         viaText = stop
         viaPoint = null
         isRoundTrip = trip.isRoundTrip == true
-        oneWayKm = trip.tripKm / multiplier
+        outboundKm = trip.tripOutboundKm
+        oneWayKm = trip.tripOutboundKm ?: trip.tripKm / multiplier
         distance = formatEditableNumber(trip.tripKm)
         source = DistanceSource.COPIED
         if (trip.tripSource == "APPROXIMATE") savedSource = trip.tripSource
@@ -329,6 +364,7 @@ internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = f
 
     fun toggleRoundTrip(roundTrip: Boolean) {
         if (isRoundTrip == roundTrip) return
+        outboundKm = null
         isRoundTrip = roundTrip
         oneWayKm?.let {
             distance = if (availableRoutes.isEmpty()) formatEditableNumber(it * multiplier)
@@ -368,7 +404,8 @@ internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = f
         val route = availableRoutes.getOrNull(index) ?: return
         selectedRouteIndex = index
         oneWayKm = route.oneWayKm
-        distance = formatTripKm(route.oneWayKm * multiplier)
+        outboundKm = route.oneWayKm.takeIf { route.returnKm != null }
+        distance = formatTripKm(route.totalKm(isRoundTrip))
         source = if (route.isApproximate) DistanceSource.APPROXIMATE else DistanceSource.ROAD
         roadLabel = route.viaLabel
         motorway = if (route.isApproximate) null else route.isMotorway
@@ -384,6 +421,7 @@ internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = f
     }
 
     fun offlineRoute(vehicleType: String): OfflineRoute? {
+        imported?.let { return it.takeIf { !it.route.isApproximate && it.vehicleType == vehicleType } }
         val route = availableRoutes.getOrNull(selectedRouteIndex) ?: return null
         if (!canRoute || route.isApproximate || request != null) return null
         return OfflineRoute(origin ?: return null, destination ?: return null, viaPoint, vehicleType,
@@ -418,6 +456,15 @@ internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = f
         avoidMotorways = saved.avoid
         isRoundTrip = saved.roundTrip
         applyOfflineEstimate(saved)
+        saved.itinerary?.let { plan ->
+            imported = saved
+            viaText = plan.intermediate.joinToString(" → ") { it.title }
+            showVia = viaText.isNotEmpty()
+            if (saved.route.isApproximate) {
+                savedSource = "MANUAL"
+                message = "Manual distance · ${plan.points.size} stops"
+            } else message = "Imported journey · ${plan.points.size} stops"
+        }
     }
 
     fun mapsUrl(vehicleType: String): String {
@@ -427,7 +474,8 @@ internal class TripDraft(existing: FuelTrip?, defaultAvoidMotorways: Boolean = f
         val start = location(origin, from)
         val end = location(destination, to)
         val stop = viaText.takeIf { it.isNotBlank() }?.let { location(viaPoint, it) }
-        val waypoints = if (isRoundTrip) listOfNotNull(stop, end, stop) else listOfNotNull(stop)
+        val waypoints = imported?.itinerary?.points?.drop(1)?.dropLast(1)?.map { location(it, "") }
+            ?: if (isRoundTrip) listOfNotNull(stop, end, stop) else listOfNotNull(stop)
         return buildString {
             append("https://www.google.com/maps/dir/?api=1&origin=").append(encode(start))
             append("&destination=").append(encode(if (isRoundTrip) start else end))
