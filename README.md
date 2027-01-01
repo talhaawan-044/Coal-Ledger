@@ -1,4 +1,4 @@
-# Coal Ledger (v2.5.0)
+# Coal Ledger
 
 A comprehensive, offline-first business management application built for the modern coal trading industry. Day 2 Day Ledger replaces paper khatas and scattered spreadsheets with a single, secure Android app. Featuring a stunning, premium iOS-inspired aesthetic, it handles party ledgers, inventory tracking, expense management, fleet maintenance, reminders, and notes -- all synced to the cloud when you choose.
 
@@ -14,14 +14,16 @@ A comprehensive, offline-first business management application built for the mod
 
 ---
 
-## What's New in Version 2.5.0
+## Unreleased changes for v2.6.0
 
-This release introduces a major overhaul to the Vehicle Garage & Trip Planner, adds an offline Pakistan places database with Google Maps share support, expands cloud sync for trips and saved locations, and refreshes the iOS Settings experience.
+The [published v2.5.0 APK](https://github.com/talhaawan-044/Coal-Ledger/releases/tag/v2.5.0) predates these features.
+
+The development build introduces a major overhaul to the Vehicle Garage & Trip Planner, adds an offline Pakistan places database with Google Maps share support, expands cloud sync for trips and saved locations, and refreshes the iOS Settings experience.
 
 - **Trip Planner & Interactive Maps:** Plan road routes with motorway/avoid-motorway options, view route geometry on an interactive map with cached OSM tiles, and save routes for offline reuse.
 - **Trip Economics & Fuel Receipts:** Track per-trip costs (fuel, tolls, driver, loading/unloading, other fees), tonnage, freight revenue, profit, and margins. Fuel entry now supports smart 2-of-3 receipt math (amount, liters, price), partial fills, and linked odometer estimates.
 - **Offline Pakistan Places & Google Maps Share Import:** Bundled offline SQLite places database (`pakistan_places.db.gz`) for instant city/town search without internet, plus share-to-app import directly from Google Maps links into Saved Locations.
-- **Expanded Firestore Cloud Sync:** Backward-compatible Room migrations (`v25 → v28`) add route metadata and `TripCosts` to `fuel_entries`. Saved places and offline routes now sync per-document to Firestore (`saved_places`, `saved_routes`) with compact polyline-encoded geometry, soft deletes, and last-write-wins conflict resolution.
+- **Expanded Firestore Cloud Sync:** Backward-compatible Room migrations (`v25 → v28`) add route metadata and `TripCosts` to `fuel_entries`. Saved places and offline routes now sync per-document to Firestore (`saved_places`, `saved_routes`) with polyline-encoded geometry and soft deletes. Very long routes sync with fewer map points. Manual ledger backups exclude saved locations and routes. Signed-out favorites stay on this device.
 - **Refined iOS Settings UI:** Reorganized into **Account & Data** and **App** sections with unified soft-tinted vector icon badges, improved Light & Dark mode contrast, and a dedicated **Saved Locations** sheet for managing favorites and offline routes.
 
 ---
@@ -115,7 +117,7 @@ Operating entirely offline via Room Database as the single source of truth, it e
 |:-:|
 | <img src="Screenshots/Notes_Folders_Screen.jpg" width="250"/> |
 
-> **Note:** Settings and Vehicle Garage screenshots reflect the latest **v2.5.0** UI captured directly on device (Light & Dark modes).
+> **Note:** Settings and Vehicle Garage screenshots reflect the **unreleased v2.6.0** UI captured directly on device (Light & Dark modes).
 
 ---
 
