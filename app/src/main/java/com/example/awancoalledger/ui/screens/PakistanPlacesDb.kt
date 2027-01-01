@@ -3,12 +3,18 @@ package com.example.awancoalledger.ui.screens
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
+import java.io.InputStream
+import java.io.FileNotFoundException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.text.Normalizer
 import java.util.Locale
 import java.util.zip.GZIPInputStream
 import kotlin.math.abs
+import kotlin.math.cos
 
-private const val PLACES_ASSET_NAME = "pakistan_places.db.gz"
+private const val PLACES_ASSET_NAME = "pakistan_places.db"
 private const val PLACES_DB_FILE = "pakistan_places_v1.db"
 private const val PLACES_DB_TMP_FILE = "pakistan_places_v1.db.tmp"
 
@@ -86,54 +92,113 @@ internal data class OfflinePlaceCandidate(
     val aliases: String
 )
 
+internal fun extractPlacesDb(target: File, openAsset: (String) -> InputStream) {
+    target.parentFile?.let { if (!it.exists()) it.mkdirs() }
+    val temp = File(target.parentFile, PLACES_DB_TMP_FILE)
+    try {
+        // The Android asset merger expands .gz files and strips the suffix.
+        val plain = try { openAsset(PLACES_ASSET_NAME) } catch (_: FileNotFoundException) { null }
+        fun copy(input: InputStream) {
+            temp.outputStream().buffered(32 * 1024).use { input.copyTo(it) }
+        }
+        if (plain != null) {
+            plain.use(::copy)
+        } else {
+            openAsset("$PLACES_ASSET_NAME.gz").use { compressed ->
+                GZIPInputStream(compressed, 32 * 1024).use(::copy)
+            }
+        }
+        try {
+            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    } finally {
+        temp.delete()
+    }
+}
+
 internal object PakistanPlacesDb {
     private val lock = Any()
     @Volatile
     private var database: SQLiteDatabase? = null
-    @Volatile
-    private var loadFailed = false
+    private var retryAt = 0L
 
     private fun ensureOpen(context: Context): SQLiteDatabase? {
         database?.let { if (it.isOpen) return it }
-        if (loadFailed) return null
         synchronized(lock) {
             database?.let { if (it.isOpen) return it }
-            if (loadFailed) return null
+            if (android.os.SystemClock.elapsedRealtime() < retryAt) return null
+            val app = context.applicationContext
+            val target = File(app.noBackupFilesDir, PLACES_DB_FILE)
+            fun open() = SQLiteDatabase.openDatabase(
+                target.absolutePath, null,
+                SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS
+            )
             return try {
-                val appContext = context.applicationContext
-                val targetDir = appContext.noBackupFilesDir
-                if (!targetDir.exists()) targetDir.mkdirs()
-                val dbFile = File(targetDir, PLACES_DB_FILE)
-                if (!dbFile.exists() || dbFile.length() < 1024L) {
-                    val tmpFile = File(targetDir, PLACES_DB_TMP_FILE)
-                    appContext.assets.open(PLACES_ASSET_NAME).use { assetStream ->
-                        GZIPInputStream(assetStream, 32 * 1024).use { gz ->
-                            tmpFile.outputStream().buffered(32 * 1024).use { out ->
-                                gz.copyTo(out)
-                            }
-                        }
-                    }
-                    // Clean up older DB versions if any.
-                    targetDir.listFiles { f ->
-                        f.name.startsWith("pakistan_places_") && f.name != PLACES_DB_FILE && f.name != PLACES_DB_TMP_FILE
-                    }?.forEach { it.delete() }
-                    if (dbFile.exists()) dbFile.delete()
-                    if (!tmpFile.renameTo(dbFile)) {
-                        tmpFile.copyTo(dbFile, overwrite = true)
-                        tmpFile.delete()
-                    }
+                val cached = if (target.length() >= 1024L) runCatching { open() }.getOrNull() else null
+                val db = cached ?: run {
+                    extractPlacesDb(target) { app.assets.open(it) }
+                    open()
                 }
-                val db = SQLiteDatabase.openDatabase(
-                    dbFile.absolutePath,
-                    null,
-                    SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS
-                )
                 database = db
                 db
             } catch (_: Exception) {
-                loadFailed = true
+                // Avoid repeated extraction on every keystroke while storage is full.
+                retryAt = android.os.SystemClock.elapsedRealtime() + 30_000L
                 null
             }
+        }
+    }
+
+    /** Names only. Never snap a shared pin to a nearby settlement. */
+    fun nearby(context: Context, point: PlacePoint): List<PlacePoint> {
+        val db = ensureOpen(context) ?: return emptyList()
+        val cosLat = cos(Math.toRadians(point.lat)).coerceAtLeast(0.2)
+        val cosSq = cosLat * cosLat
+
+        fun queryWithin(radiusKm: Double, latPad: Double, limitOut: Int): List<PlacePoint> {
+            val lonPad = latPad / cosLat
+            val args = arrayOf(
+                point.lat - latPad,
+                point.lat + latPad,
+                point.lon - lonPad,
+                point.lon + lonPad,
+                point.lat,
+                point.lat,
+                point.lon,
+                point.lon,
+                cosSq
+            ).map { String.format(Locale.US, "%.7f", it) }.toTypedArray()
+            val sql = """
+                SELECT name, subtitle, lat, lon
+                FROM places
+                WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?
+                ORDER BY ((lat - ?) * (lat - ?) + (lon - ?) * (lon - ?) * ?) ASC
+                LIMIT 15
+            """.trimIndent()
+            return db.rawQuery(sql, args).use { c ->
+                buildList {
+                    while (c.moveToNext()) {
+                        val name = c.getString(0) ?: continue
+                        val subtitle = c.getString(1).orEmpty()
+                        add(PlacePoint(name, subtitle, c.getDouble(2), c.getDouble(3)))
+                    }
+                }
+                    .filter { haversineKm(point, it) <= radiusKm }
+                    .sortedBy { haversineKm(point, it) }
+                    .take(limitOut)
+            }
+        }
+
+        return try {
+            val close = queryWithin(radiusKm = 1.0, latPad = 0.01, limitOut = 5)
+            close.ifEmpty {
+                // Rural mines, weighbridges, and highway stops often sit > 1 km from a mapped settlement.
+                queryWithin(radiusKm = 10.0, latPad = 0.095, limitOut = 3)
+            }
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 
